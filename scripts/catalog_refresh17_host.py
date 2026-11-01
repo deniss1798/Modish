@@ -350,6 +350,7 @@ class Supervisor:
             '--env', 'PYTHON_DOTENV_DISABLED=1', '--user', '0:0', '--workdir', '/app',
             '--restart', 'no', '--init', '--stop-signal', 'SIGTERM', '--stop-timeout', '30',
             '--log-driver', 'local', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=1',
+            '--log-opt', 'compress=false',
             '--mount', 'type=bind,src=' + self.state['artifact_directory'] + ',dst=/refresh',
             '--entrypoint', 'python']
         for key, value in sorted(self.labels(operation).items()):
@@ -388,6 +389,9 @@ class Supervisor:
             and host.get('NetworkMode') == self.config['network_id']
             and host.get('RestartPolicy', {}).get('Name') == 'no'
             and host.get('AutoRemove') is False, 'host_container_isolation_required')
+        require(host.get('LogConfig') == {'Type': 'local', 'Config': {
+            'max-size': '1m', 'max-file': '1', 'compress': 'false'}},
+            'host_bounded_local_logging_required')
         mounts = obj.get('Mounts') or []
         require(len(mounts) == 1 and mounts[0].get('Type') == 'bind'
             and mounts[0].get('Source') == self.state['artifact_directory']

@@ -57,7 +57,8 @@ class FakeDocker:
                 'Memory': 1536 * 1024**2, 'MemorySwap': 1536 * 1024**2, 'PidsLimit': 128,
                 'CapDrop': ['ALL'], 'SecurityOpt': ['no-new-privileges:true'], 'Privileged': False,
                 'Init': True, 'NetworkMode': config['network_id'], 'RestartPolicy': {'Name': 'no'},
-                'AutoRemove': False},
+                'AutoRemove': False, 'LogConfig': {'Type': 'local', 'Config': {
+                    'max-size': '1m', 'max-file': '1', 'compress': 'false'}}},
             'Mounts': [{'Type': 'bind', 'Source': supervisor.state['artifact_directory'],
                 'Destination': '/refresh', 'RW': True, 'Propagation': 'rprivate'}],
             'NetworkSettings': {'Networks': {'modish_default': {'NetworkID': config['network_id']}},
@@ -154,6 +155,9 @@ class HostTests(unittest.TestCase):
             self.assertNotIn('--rm', command)
             self.assertEqual(1, command.count('--mount'))
             self.assertNotIn('--publish', command)
+            self.assertEqual('local', command[command.index('--log-driver') + 1])
+            self.assertEqual({'max-size=1m', 'max-file=1', 'compress=false'},
+                {command[index + 1] for index, value in enumerate(command) if value == '--log-opt'})
         self.assertTrue(all('--attach' not in c for c in commands))
         self.assertEqual('complete', self.supervisor.state['status'])
         self.assertFalse(self.docker.objects)
@@ -326,6 +330,28 @@ class HostTests(unittest.TestCase):
         obj['State'].update(Status='running', Running=True)
         with self.assertRaisesRegex(host.HostRejected, 'network'):
             self.supervisor.verify_container(obj, self.supervisor.state['operation'])
+
+    def test_log_configuration_mutations_never_start_or_cleanup_a_container(self):
+        expected = {'Type': 'local', 'Config': {'max-size': '1m', 'max-file': '1', 'compress': 'false'}}
+        variants = [None, {}, {**expected, 'Type': 'json-file'},
+            {'Type': 'local', 'Config': {'max-size': '1m', 'max-file': '1'}},
+            {'Type': 'local', 'Config': {**expected['Config'], 'compress': 'true'}},
+            {'Type': 'local', 'Config': {**expected['Config'], 'max-size': '100m'}},
+            {'Type': 'local', 'Config': {**expected['Config'], 'max-file': '5'}},
+            {'Type': 'local', 'Config': {**expected['Config'], 'unknown': 'allowed-nowhere'}}]
+        for logging in variants:
+            with self.subTest(logging=logging):
+                self.supervisor.new_run()
+                self.docker.inspection_mutation = lambda obj: obj['HostConfig'].update(LogConfig=logging)
+                before = len(self.docker.calls)
+                with self.assertRaisesRegex(host.HostRejected, 'bounded_local_logging'):
+                    self.supervisor.worker('prepare')
+                with self.assertRaisesRegex(host.HostRejected, 'bounded_local_logging'):
+                    self.supervisor.cleanup()
+                self.assertFalse(any(command[:2] in (['container', 'start'], ['container', 'stop'],
+                    ['container', 'rm']) for command in self.docker.calls[before:]))
+                self.docker.inspection_mutation = None
+                self.supervisor.cleanup()
 
     def test_runtime_pins_and_environment_are_checked_before_create(self):
         self.supervisor.new_run()
