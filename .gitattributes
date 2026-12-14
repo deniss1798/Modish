@@ -10,3 +10,6 @@ scripts/test_catalog_refresh15_*.py text eol=lf
 scripts/release15/*.py text eol=lf
 scripts/release15/*.json text eol=lf
 docs/modish2/build14*.json text eol=lf
+scripts/check_catalog_refresh17_postgres.py text eol=lf
+scripts/check_catalogue_selection.py text eol=lf
+scripts/catalog_refresh17_*.sql text eol=lf
