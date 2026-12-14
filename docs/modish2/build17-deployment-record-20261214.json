@@ -1,0 +1,150 @@
+{
+  "api_version": "1.0.3-build17",
+  "backend_commit": "b1420040ee2f06f38643dae1f87fcce5e604adcc",
+  "backend_archive_sha256": "3f73ddfef6759572e5ff54adc11775408e220c44e35d15d28f3d9520c3b48f5f",
+  "image_id": "sha256:cf215f1587c503617db4427344c7742e7b33ada4ccd4c05029aa0835fcfe99d4",
+  "schema": "20261028_0029",
+  "compatible_android_build": 16,
+  "tests": {
+    "linux_executed": 1060,
+    "postgres_executed_separately": 72,
+    "additional_postgres_health_checks": 6,
+    "flutter": 523,
+    "flutter_layout_cases": 240
+  },
+  "clone_rehearsal": {
+    "report_sha256": "69ee38073bea4d31cc9456d5b113e43f26ba673d3ed257747243686938f7bb29",
+    "input_rows": 65937,
+    "publish_seconds": 445.94530315115117,
+    "overlapping_recommendation_reads": 109,
+    "reader_errors": 0,
+    "existing_product_ids_preserved": true,
+    "existing_record_ids_preserved": true,
+    "all_non_catalogue_hashes_preserved": true
+  },
+  "clone_qa": {
+    "acceptance_sha256": "3423df9351d72b0eae21b86877a26fc10bfc2ac3914d56f9ee2440cc858b7cfb",
+    "report_sha256": "6c57dd5e874ad2c9910c6c0aa056dc8e3698fd907b2c863a81eb1f0c9caffb5f",
+    "script_sha256": "c5cb2467e3264ff83f5264080c3ddd22661b7fbc85e2decf10c8846602f6a1fb",
+    "all_32_table_checksums_unchanged": true,
+    "discovery_profiles": 10,
+    "one_onboarding_session": {
+      "real_swipes": 15,
+      "first_page": 10,
+      "second_page": 10,
+      "repeats": 0,
+      "looks": {
+        "clothing_base": 3,
+        "complete": 0,
+        "items": 5
+      },
+      "blue_pumps_personal": 0,
+      "blue_pumps_separate_catalogue": {
+        "personalized": false,
+        "rows": 7,
+        "size_verification": "not_verified",
+        "unknown_unit_tokens": 7
+      },
+      "pairing": [
+        {
+          "anchor": "skirt",
+          "roles": [
+            "top"
+          ],
+          "count": 12
+        },
+        {
+          "anchor": "top",
+          "roles": [
+            "bottom"
+          ],
+          "count": 12
+        }
+      ]
+    }
+  },
+  "activation": {
+    "report_sha256": "cbd111c9134e6d0cb4e158f56f37b200f64ffc20db682c2610d47b334ca282a9",
+    "verified_backup_sha256": "ef337a1aaf0303ca638fbcaf5a2506cb9976f0b876d843a1348da7fece66ba87",
+    "maintenance_seconds": 157.387,
+    "completed_at": "2026-12-14T06:31:54.342896+00:00",
+    "all_32_smoke_hashes_unchanged": true,
+    "resumed_after_docker_empty_dns_lists_changed_to_null": true
+  },
+  "production": {
+    "first_successful_refresh": {
+      "sources": [
+        {
+          "active_in_stock": 5272,
+          "code": "baon",
+          "input_rows": 6717,
+          "observed_at": "2026-12-14T06:32:10.044712+00:00"
+        },
+        {
+          "active_in_stock": 251,
+          "code": "postmeridiem",
+          "input_rows": 383,
+          "observed_at": "2026-12-14T06:32:42.170566+00:00"
+        },
+        {
+          "active_in_stock": 12835,
+          "code": "serginnetti",
+          "input_rows": 18080,
+          "observed_at": "2026-12-14T06:32:34.885119+00:00"
+        },
+        {
+          "active_in_stock": 34172,
+          "code": "shoppinglive",
+          "input_rows": 40757,
+          "observed_at": "2026-12-14T06:32:19.005009+00:00"
+        }
+      ],
+      "input_rows": 65937,
+      "active_in_stock": 52530,
+      "operations": 126987,
+      "finalized_sources": 4,
+      "first_service_exit_code": "0"
+    },
+    "schedule": {
+      "verification_sha256": "0e5c3d0f1cb14c99b15bedd4d089921a401121d2a266e03af3dc5ae6cb3db0e5",
+      "verified_at": "2026-12-14T06:44:40.797189+00:00",
+      "enabled": true,
+      "timezone": "UTC",
+      "hours": [
+        0,
+        12
+      ],
+      "jitter_minutes": 15,
+      "first_scheduled_start_utc": "2026-12-14T12:00:51+00:00"
+    },
+    "external_https": {
+      "health": "ok",
+      "version": "1.0.3-build17",
+      "database": "ok",
+      "catalog": "ready",
+      "checked_at": "2026-12-14T09:45:01.573538+03:00",
+      "brands_returned": 10,
+      "positive": 10
+    },
+    "read_only_transient_L_EU38_selection": {
+      "daily": {
+        "roles": {
+          "bottom": 8,
+          "one_piece": 5,
+          "top": 7
+        },
+        "selected": 20
+      },
+      "outerwear": {
+        "roles": {
+          "outerwear": 20
+        },
+        "selected": 20
+      },
+      "shoes": {
+        "roles": {},
+        "selected": 0
+      }
+    }
+  }
+}
