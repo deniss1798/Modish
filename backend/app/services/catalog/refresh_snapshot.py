@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import zlib
 from types import MappingProxyType
 from typing import Iterable, Mapping
 from uuid import UUID, uuid5
@@ -37,6 +38,39 @@ MAX_SOURCE_RULES = 4096
 
 class SnapshotRejected(ValueError):
     """A bounded non-secret reason; never includes a merchant row or URL."""
+
+
+def _validate_volume(item, policy, total, available):
+    """Compare like-for-like snapshots, without fixing seasonal stock to one month."""
+    code = item.source.code
+    reference_rows = policy.previous_rows[code]
+    reference_available = policy.available_quality[code]
+    _require(total > 0 and 2 * total >= max(reference_rows, item.previous_received,
+        item.previous_distinct), 'unexpected_source_loss_requires_review')
+    # The historical reference is a quality *rate*. Compare the absolute count
+    # against the last verified run as well, so a sudden stock loss still stops
+    # publication even for a feed with an excellent pass rate.
+    _require(5 * available >= 4 * item.previous_available_quality
+        and (not reference_available or (reference_rows > 0
+            and 5 * available * reference_rows >= 4 * reference_available * min(total, reference_rows))),
+        'available_quality_loss_requires_review')
+
+
+def _decode_operation(blob):
+    """Read old JSON checkpoints and new compressed rows with a strict output cap."""
+    if blob.startswith(b'{'):
+        _require(len(blob) <= MAX_OPERATION_BYTES, 'staged_operation_too_large')
+        return blob
+    _require(blob.startswith(b'Z1') and len(blob) <= MAX_OPERATION_BYTES,
+        'invalid_staged_operation')
+    decoder = zlib.decompressobj()
+    try:
+        raw = decoder.decompress(blob[2:], MAX_OPERATION_BYTES + 1)
+    except zlib.error:
+        raise SnapshotRejected('invalid_staged_operation') from None
+    _require(0 < len(raw) <= MAX_OPERATION_BYTES and decoder.eof and not decoder.unused_data,
+        'invalid_staged_operation')
+    return raw
 
 
 def _require(condition, code):
@@ -205,9 +239,10 @@ class Snapshot:
         with _readonly(self.path) as connection:
             rows = connection.execute('SELECT position,source_id,value FROM operations '
                 'WHERE position>? ORDER BY position LIMIT ?', (cursor, max_items))
-            for position, current_source, raw in rows:
+            for position, current_source, blob in rows:
                 if source_id is not None and current_source != source_id:
                     break
+                raw = _decode_operation(blob)
                 size = len(raw)
                 if total + size > max_bytes:
                     _require(bool(operations), 'single_operation_exceeds_batch_byte_limit')
@@ -304,7 +339,11 @@ def _prepare_source(connection, item, namespace, processed, policy, position):
         raw = encoded({'source_id': source_id, 'source_code': code, **operation})
         _require(0 < len(raw) <= MAX_OPERATION_BYTES, 'staged_operation_too_large')
         position += 1
-        connection.execute('INSERT INTO operations VALUES(?,?,?)', (position, source_id, raw))
+        # Merchant JSON is duplicated across raw, canonical and product fields.
+        # Keep the byte and lock limits based on the uncompressed payload.
+        packed = b'Z1' + zlib.compress(raw, 1)
+        connection.execute('INSERT INTO operations VALUES(?,?,?)',
+            (position, source_id, packed if len(packed) < len(raw) else raw))
 
     for row in item.rows:
         total += 1
@@ -347,10 +386,7 @@ def _prepare_source(connection, item, namespace, processed, policy, position):
             'expected_product_hash': existing_product.sha256 if existing_product is not None else None,
             'expected_record_hash': existing_record.sha256 if existing_record is not None else None,
             'product_values': product_values, 'record_values': record_values, 'counts': counts})
-    _require(total > 0 and 2*total >= max(policy.previous_rows[code], item.previous_received, item.previous_distinct),
-        'unexpected_source_loss_requires_review')
-    _require(5*available >= 4*max(policy.available_quality[code], item.previous_available_quality),
-        'available_quality_loss_requires_review')
+    _validate_volume(item, policy, total, available)
     for external, product in sorted(products.items()):
         if external in seen or product.source_id != source_id:
             continue

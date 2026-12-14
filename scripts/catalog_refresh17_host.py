@@ -38,12 +38,19 @@ PREPARE_SECONDS = 1800
 PUBLISH_SECONDS = 7200
 MAX_JSON = 131072
 RETAIN_COMPLETE = 5
+RETAIN_DOWNLOAD_FAILURES = 2
+DOWNLOAD_ERRORS = frozenset({'download_transport_or_storage_failed', 'download_total_deadline',
+    'download_http_status_rejected', 'download_empty_or_truncated'})
 HEX64 = re.compile(r'[0-9a-f]{64}')
 LABEL_PREFIX = 'org.modish.catalog_refresh17.'
 
 
 class HostRejected(RuntimeError):
     """A bounded operational code, never Docker output or credentials."""
+
+
+class DownloadDeferred(HostRejected):
+    """Only an exited read-only download can defer to the next normal timer."""
 
 
 def require(value, code):
@@ -481,6 +488,13 @@ class Supervisor:
             require(obj is not None, 'host_started_container_missing_requires_review')
             state = obj.get('State', {})
             if not state.get('Running'):
+                if (phase == 'prepare' and state.get('Status') == 'exited' and state.get('ExitCode') == 1
+                        and state.get('OOMKilled') is False and not state.get('Error')):
+                    failure = parse_json(self.docker.call(['container', 'logs', '--tail', '1', cid],
+                        timeout=remaining()))
+                    if (isinstance(failure, dict) and failure.get('status') == 'catalogue_refresh_requires_review'
+                            and failure.get('reason') in DOWNLOAD_ERRORS):
+                        self.defer_download(failure['reason'])
                 require(state.get('Status') == 'exited' and state.get('ExitCode') == 0
                     and state.get('OOMKilled') is False and not state.get('Error'),
                     'host_worker_failed_requires_review')
@@ -538,6 +552,71 @@ class Supervisor:
             'config_sha256': self.config['config_sha256'], 'prepared_sha256': self.state['prepared_sha256'],
             'completed_at': self.clock()}
         save_private(Path(self.state['artifact_directory']) / 'host-complete.json', marker)
+
+    def failed_download_files(self, folder, *, marked):
+        """Only recognized readonly download artifacts may enter failure retention."""
+        run_id = uuid_hex(folder.name[4:])
+        private_directory(folder)
+        expected = {'run-' + run_id}
+        if marked:
+            expected.add('host-download-failed.json')
+        require({p.name for p in folder.iterdir()} == expected, 'host_unexpected_download_artifacts')
+        run = private_directory(folder / ('run-' + run_id))
+        require({p.name for p in run.iterdir()} == {'feeds'}, 'host_unexpected_download_artifacts')
+        feeds = private_directory(run / 'feeds')
+        allowed = {code + suffix for code in ('baon', 'shoppinglive', 'serginnetti', 'postmeridiem')
+            for suffix in ('.csv', '.csv.partial')}
+        allowed.add('download-started.json')
+        names = {p.name for p in feeds.iterdir()}
+        require('download-started.json' in names and names <= allowed
+            and all((feeds / name).is_file() and not (feeds / name).is_symlink() for name in names),
+            'host_unexpected_download_artifacts')
+        self.verify_retention_tree(folder)
+        started = feeds / 'download-started.json'
+        require(0 < started.stat().st_size <= 32768 and parse_json(started.read_bytes()).get('run_id') == run_id,
+            'host_download_start_binding_required')
+        return {name: (feeds / name).stat().st_size for name in names}
+
+    def defer_download(self, reason):
+        require(self.state['status'] == 'preparing' and self.state['operation']['phase'] == 'prepare'
+            and self.state['publication_start_intent'] is None and self.state['publication_deadline'] is None
+            and self.state['prepared_sha256'] is None and reason in DOWNLOAD_ERRORS,
+            'host_only_readonly_download_may_defer')
+        self.cleanup()
+        folder = Path(self.state['artifact_directory'])
+        files = self.failed_download_files(folder, marked=False)
+        save_private(folder / 'host-download-failed.json', {'version': 1, 'run_id': self.state['run_id'],
+            'config_sha256': self.config['config_sha256'], 'reason': reason, 'files': files,
+            'failed_at': self.clock(), 'publication_started': False})
+        self.save(status='abandoned', operation=None, abandon_reason=reason)
+        self.prune_download_failures()
+        raise DownloadDeferred(reason)
+
+    def prune_download_failures(self):
+        failed = []
+        for folder in self.root.glob('run-*'):
+            if folder.is_symlink() or not re.fullmatch(r'run-[0-9a-f]{32}', folder.name):
+                continue
+            try:
+                run_id = uuid_hex(folder.name[4:])
+                private_directory(folder)
+                marker = parse_json(private_bytes(folder / 'host-download-failed.json'))
+                require(isinstance(marker, dict) and marker.get('version') == 1
+                    and marker.get('run_id') == run_id and marker.get('publication_started') is False
+                    and marker.get('config_sha256') == self.config['config_sha256']
+                    and marker.get('reason') in DOWNLOAD_ERRORS and type(marker.get('failed_at')) in (int, float)
+                    and marker.get('files') == self.failed_download_files(folder, marked=True),
+                    'host_failed_download_retention_binding_required')
+                failed.append((marker['failed_at'], folder))
+            except (HostRejected, OSError, ValueError, TypeError, AttributeError):
+                continue
+        for _, folder in sorted(failed, key=lambda item: item[0], reverse=True)[RETAIN_DOWNLOAD_FAILURES:]:
+            if folder == Path(self.state['artifact_directory']):
+                continue
+            require(folder.parent == self.root and folder.resolve().parent == self.root,
+                'host_retention_fixed_root_required')
+            shutil.rmtree(folder)
+            sync_directory(self.root)
 
     def prune_complete(self):
         """Only exact completed pinned UUID trees; pending/unknown evidence stays."""
@@ -653,6 +732,10 @@ def main(argv=None):
 if __name__ == '__main__':
     try:
         print(json.dumps(main(), sort_keys=True, separators=(',', ':')))
+    except DownloadDeferred as error:
+        print(json.dumps({'status': 'catalogue_download_deferred', 'reason': str(error),
+            'publication_started': False, 'retry_on_next_timer': True}))
+        raise SystemExit(1)
     except BaseException as error:
         reason = str(error) if isinstance(error, HostRejected) else 'host_refresh_failed'
         if not re.fullmatch('[a-z][a-z0-9_]{0,95}', reason):

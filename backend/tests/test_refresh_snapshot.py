@@ -7,6 +7,7 @@ from pathlib import Path
 import os
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 from uuid import uuid4
 import weakref
@@ -82,6 +83,37 @@ class RefreshSnapshotTests(unittest.TestCase):
         self.assertEqual(dict(policy.available_quality), BASELINE_POSITIVE)
         with self.assertRaisesRegex(SnapshotRejected, 'unexpected_source_loss'):
             stage_snapshot(self.path, run_id=str(uuid4()), sources=self.inputs())
+
+    def test_smaller_seasonal_catalogue_with_healthy_yield_is_accepted(self):
+        source = self.inputs(previous_received=9599)[0]
+        snapshots._validate_volume(source, SnapshotPolicy(), 6717, 5272)
+        with self.assertRaisesRegex(SnapshotRejected, 'available_quality_loss'):
+            snapshots._validate_volume(source, SnapshotPolicy(), 6717, 4000)
+        with self.assertRaisesRegex(SnapshotRejected, 'unexpected_source_loss'):
+            snapshots._validate_volume(source, SnapshotPolicy(), 4700, 4650)
+
+    def test_previous_verified_stock_and_reference_floor_remain_independent(self):
+        source = self.inputs(previous_available_quality=7000)[0]
+        with self.assertRaisesRegex(SnapshotRejected, 'available_quality_loss'):
+            snapshots._validate_volume(source, SnapshotPolicy(), 6717, 5599)
+        snapshots._validate_volume(source, SnapshotPolicy(), 6717, 5600)
+        with self.assertRaisesRegex(SnapshotRejected, 'available_quality_loss'):
+            snapshots._validate_volume(source, SnapshotPolicy(), 10000, 5653)
+
+    def test_compressed_and_legacy_rows_are_bounded_by_decoded_bytes(self):
+        raw = snapshots.encoded({'text': 'a' * 8192})
+        packed = b'Z1' + zlib.compress(raw)
+        self.assertEqual(snapshots._decode_operation(packed), raw)
+        self.assertEqual(snapshots._decode_operation(raw), raw)
+        for invalid in (packed[:-1], packed + b'trailing', b'Z1invalid',
+                        b'Z1' + zlib.compress(b'x' * (MAX_OPERATION_BYTES + 1))):
+            with self.assertRaises(SnapshotRejected):
+                snapshots._decode_operation(invalid)
+        snapshot = self.stage()
+        batch = snapshot.read_batch(0)
+        self.assertEqual(batch.bytes, len(snapshots.encoded(batch.operations[0])))
+        with self.assertRaisesRegex(SnapshotRejected, 'single_operation_exceeds'):
+            snapshot.read_batch(0, max_bytes=batch.bytes - 1)
 
     def test_precaptured_baselines_retain_full_hash_after_orm_facts_change(self):
         source=self.sources[0]

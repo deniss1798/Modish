@@ -84,6 +84,8 @@ class FakeDocker:
             assert persisted['operation']['start_intent'] is not None
             obj = self.objects[arguments[-1]]
             obj['State'].update(Status='exited', Running=False)
+            if self.failure == 'download':
+                obj['State']['ExitCode'] = 1
             if self.failure == 'start_ack_lost':
                 obj['State'].update(Status='running', Running=True)
                 raise host.HostRejected('host_docker_command_unavailable')
@@ -92,6 +94,13 @@ class FakeDocker:
             phase = supervisor.state['operation']['phase']
             run_id = supervisor.state['run_id']
             folder = Path(supervisor.state['artifact_directory']) / ('run-' + run_id)
+            if self.failure == 'download':
+                feeds = folder / 'feeds'
+                feeds.mkdir(parents=True)
+                (feeds / 'download-started.json').write_bytes(host.encoded({'run_id': run_id}))
+                (feeds / 'baon.csv.partial').write_bytes(b'csv')
+                return host.encoded({'status': 'catalogue_refresh_requires_review',
+                    'reason': 'download_http_status_rejected', **(self.result_override or {})})
             if phase == 'prepare':
                 folder.mkdir(mode=0o700)
                 prepared = {'run_id': run_id, 'schema': host.SCHEMA, 'mode': 'production',
@@ -230,6 +239,58 @@ class HostTests(unittest.TestCase):
         self.assertEqual('catalogue_refresh_abandoned_before_publication', result['status'])
         self.assertEqual('abandoned', self.supervisor.state['status'])
         self.assertFalse(self.docker.objects)
+
+    def test_failed_transport_allows_only_a_new_scheduled_download(self):
+        self.docker.failure = 'download'
+        with patch.object(host.Supervisor, 'verify_retention_tree'), self.assertRaises(host.DownloadDeferred):
+            self.supervisor.run()
+        old = self.supervisor.state['run_id']
+        self.assertEqual('abandoned', self.supervisor.state['status'])
+        self.assertIsNone(self.supervisor.state['publication_start_intent'])
+        self.assertEqual(1, sum(c[:2] == ['container', 'start'] for c in self.docker.calls))
+        self.assertFalse(self.docker.objects)
+        self.docker.failure = None
+        self.assertEqual('catalogue_refresh_complete', self.supervisor.run()['status'])
+        self.assertNotEqual(old, self.supervisor.state['run_id'])
+
+    def test_download_retention_preserves_unknown_and_possible_publication_evidence(self):
+        self.docker.failure = 'download'
+        with patch.object(host.Supervisor, 'verify_retention_tree'):
+            for attempt in range(6):
+                self.clock_value += 1
+                with self.assertRaises(host.DownloadDeferred):
+                    self.supervisor.run()
+                if attempt < 2:
+                    folder = Path(self.supervisor.state['artifact_directory']) / ('run-' + self.supervisor.state['run_id'])
+                    (folder / ('publication.json' if attempt else 'unknown')).write_bytes(b'preserve')
+        self.assertEqual(4, len(list(self.root.glob('run-*/host-download-failed.json'))))
+        self.assertEqual(1, len(list(self.root.glob('run-*/run-*/publication.json'))))
+        self.assertEqual(1, len(list(self.root.glob('run-*/run-*/unknown'))))
+
+    def test_quality_rejection_cannot_be_automatically_retried(self):
+        self.docker.failure = 'download'
+        self.docker.result_override = {'reason': 'available_quality_loss_requires_review'}
+        with self.assertRaisesRegex(host.HostRejected, 'worker_failed'):
+            self.supervisor.run()
+        with self.assertRaisesRegex(host.HostRejected, 'manual_review'):
+            self.supervisor.run()
+
+    def test_publication_failure_never_uses_download_recovery_path(self):
+        self.start_prepared()
+        self.docker.failure = 'download'
+        with self.assertRaisesRegex(host.HostRejected, 'worker_failed'):
+            self.supervisor.worker('run')
+        with self.assertRaisesRegex(host.HostRejected, 'manual_review'):
+            self.supervisor.run()
+
+    def test_unknown_files_in_failed_download_prohibit_automatic_retry(self):
+        self.docker.failure = 'download'
+        self.supervisor.new_run()
+        folder = Path(self.supervisor.state['artifact_directory'])
+        (folder / 'unknown').write_bytes(b'evidence')
+        with self.assertRaisesRegex(host.HostRejected, 'unexpected_download_artifacts'):
+            self.supervisor.worker('prepare')
+        self.assertEqual(b'evidence', (folder / 'unknown').read_bytes())
 
     def test_deadline_crossed_during_logs_cannot_claim_success(self):
         self.supervisor.new_run()
