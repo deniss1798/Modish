@@ -22,10 +22,10 @@ class RelatedProductTile extends StatelessWidget {
   final VoidCallback onTap;
 
   static double widthFor(BuildContext context) =>
-      124 + MediaQuery.textScalerOf(context).scale(48);
+      120 + MediaQuery.textScalerOf(context).scale(88);
 
   static double heightFor(BuildContext context) =>
-      88 +
+      26 +
       (MediaQuery.textScalerOf(context).scale(13) * 2.6).ceilToDouble() +
       (MediaQuery.textScalerOf(context).scale(12) * 1.3).ceilToDouble();
 
@@ -42,45 +42,63 @@ class RelatedProductTile extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(12),
-          child: SizedBox(
+          child: Container(
             width: widthFor(context),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding: const EdgeInsets.all(5),
+            decoration: BoxDecoration(
+              color: const Color(0xff1e1b19),
+              border: Border.all(color: const Color(0xff36302a)),
+              borderRadius: BorderRadius.circular(15),
+            ),
+            child: Row(
               children: [
-                SizedBox(
-                  height: 76,
-                  width: double.infinity,
-                  child: ProductFillImage(
-                    imageUrl: imageUrl,
-                    showRetry: false,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  height: (MediaQuery.textScalerOf(context).scale(13) * 2.6)
-                      .ceilToDouble(),
-                  child: Text(
-                    name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyles.body.copyWith(
-                      fontSize: 13,
-                      height: 1.3,
-                      fontWeight: FontWeight.w500,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    width: MediaQuery.textScalerOf(
+                      context,
+                    ).scale(45).clamp(46, 70),
+                    height: double.infinity,
+                    child: ColoredBox(
+                      color: const Color(0xffece6de),
+                      child: ProductFillImage(
+                        imageUrl: imageUrl,
+                        showRetry: false,
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  priceLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyles.price.copyWith(
-                    fontSize: 12,
-                    height: 1.3,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.body.copyWith(
+                          fontSize: 13,
+                          height: 1.3,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        priceLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.price.copyWith(
+                          fontSize: 12,
+                          height: 1.3,
+                          color: const Color(0xffe6c9a7),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+                const SizedBox(width: 4),
               ],
             ),
           ),

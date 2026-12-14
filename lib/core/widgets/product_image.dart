@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -74,6 +75,7 @@ class ProductFillImage extends StatefulWidget {
     this.fallbackImageUrls = const [],
     this.onUnavailable,
     this.showRetry = true,
+    this.ambientBackdrop = false,
   });
 
   final String imageUrl;
@@ -84,6 +86,7 @@ class ProductFillImage extends StatefulWidget {
 
   /// Thumbnails inside an actionable card open its detail instead of retrying.
   final bool showRetry;
+  final bool ambientBackdrop;
 
   @override
   State<ProductFillImage> createState() => _ProductFillImageState();
@@ -341,7 +344,7 @@ class _ProductFillImageState extends State<ProductFillImage> {
         }
 
         if (_bytes != null) {
-          return Image.memory(
+          final photo = Image.memory(
             _bytes!,
             key: ValueKey<int>(_bytes!.length + _index),
             fit: widget.fit,
@@ -367,6 +370,31 @@ class _ProductFillImageState extends State<ProductFillImage> {
                 ),
               );
             },
+          );
+          if (!widget.ambientBackdrop || widget.fit != BoxFit.contain) {
+            return photo;
+          }
+          // Reuse the same decoded image and keep the garment fully in frame.
+          return RepaintBoundary(
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ExcludeSemantics(
+                    child: ImageFiltered(
+                      imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                      child: Image.memory(
+                        _bytes!,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
+                  const ColoredBox(color: Color(0x72efe7dc)),
+                  photo,
+                ],
+              ),
+            ),
           );
         }
 

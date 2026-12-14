@@ -5,7 +5,8 @@ import '../../core/presentation/price_format.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/modish_widgets.dart';
-import '../../core/widgets/product_image.dart';
+import 'outfit_collage.dart';
+import 'shoe_action.dart';
 import 'outfit_detail_screen.dart';
 import 'outfit_presentation.dart';
 
@@ -95,9 +96,21 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 24),
       children: [
-        const Padding(
-          padding: EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: EditorialHeading('Образы'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 14, 14),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('Образы', style: AppTextStyles.display),
+              if (outfits.isNotEmpty)
+                TextButton.icon(
+                  onPressed: busy ? null : _generate,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(busy ? 'Собираем…' : 'Обновить образы'),
+                ),
+            ],
+          ),
         ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -133,17 +146,8 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
               onAction: _generate,
             ),
           )
-        else ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-            child: PrimaryButton(
-              label: busy ? 'Собираем…' : 'Обновить образы',
-              icon: Icons.auto_awesome_outlined,
-              onPressed: busy ? null : _generate,
-            ),
-          ),
-          ...outfits.map((o) => OutfitCard(outfit: o, controller: c)),
-        ],
+        else
+          for (final o in outfits) OutfitCard(outfit: o, controller: c),
       ],
     );
   }
@@ -154,7 +158,7 @@ class OutfitCard extends StatelessWidget {
     super.key,
     required this.outfit,
     required this.controller,
-    this.padding = const EdgeInsets.fromLTRB(20, 0, 20, 12),
+    this.padding = const EdgeInsets.fromLTRB(20, 0, 20, 20),
   });
   final Map<String, dynamic> outfit;
   final AppController controller;
@@ -165,120 +169,89 @@ class OutfitCard extends StatelessWidget {
     final scenario = '${outfit['style_direction'] ?? ''}';
     final title = '${outfit['title'] ?? outfitScenarioLabel(scenario)}';
     final total = formatPriceAmount((outfit['total_price'] as num?) ?? 0);
-    final saved = outfit['is_saved'] == true;
-    final pmap = outfit['products'] is Map
-        ? Map<String, dynamic>.from(outfit['products'] as Map)
-        : <String, dynamic>{};
-    final clothingBase = isClothingBaseOutfit(outfit);
-    final slots = outfitSlots(pmap, includeMissingShoes: !clothingBase);
-    final filled = slots.where((s) => pmap[s.$1] is Map).length;
-
+    final products = outfit['products'] as Map? ?? {};
+    final filled = outfitSlots(
+      Map<String, dynamic>.from(products),
+      includeMissingShoes: false,
+    ).where((slot) => products[slot.$1] is Map).length;
+    final noun = switch (filled) {
+      1 => 'вещь',
+      2 || 3 || 4 => 'вещи',
+      _ => 'вещей',
+    };
+    final base = isClothingBaseOutfit(outfit);
     return Padding(
       padding: padding,
       child: SoftCard(
-        padding: const EdgeInsets.all(14),
-        child: InkWell(
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) =>
-                  OutfitDetailScreen(outfit: outfit, controller: controller),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(title, style: AppTextStyles.sectionTitle),
-                  ),
-                  if (saved)
-                    const Icon(
-                      Icons.bookmark,
-                      color: AppColors.accent,
-                      size: 18,
-                    ),
-                ],
+        padding: EdgeInsets.zero,
+        child: Material(
+          color: Colors.transparent,
+          clipBehavior: Clip.antiAlias,
+          borderRadius: BorderRadius.circular(21),
+          child: InkWell(
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) =>
+                    OutfitDetailScreen(outfit: outfit, controller: controller),
               ),
-              const SizedBox(height: 4),
-              Text('$filled вещи · $total ₽', style: AppTextStyles.caption),
-              if (clothingBase) ...[
-                const SizedBox(height: 8),
-                const Text(clothingBaseMessage, style: AppTextStyles.bodyMuted),
-              ],
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 168,
-                child: Row(
-                  children: [
-                    for (var i = 0; i < slots.length; i++)
-                      Expanded(
-                        child: Padding(
-                          padding: EdgeInsets.only(
-                            right: i == slots.length - 1 ? 0 : 6,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                OutfitCollage(
+                  outfit: outfit,
+                  onShoeTap: ShoeAction.open(context, controller, outfit),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              title,
+                              style: AppTextStyles.displaySm.copyWith(
+                                fontSize: 24,
+                              ),
+                            ),
                           ),
-                          child: _OutfitSlotImage(
-                            imageUrl: _slotImageUrl(pmap, slots[i].$1),
-                            icon: slots[i].$2,
-                            label: slots[i].$3,
+                          if (outfit['is_saved'] == true)
+                            const Icon(
+                              Icons.bookmark,
+                              color: AppColors.accent,
+                              size: 18,
+                            ),
+                          const SizedBox(width: 12),
+                          const Icon(
+                            Icons.arrow_outward_rounded,
+                            size: 21,
+                            color: AppColors.accentSoft,
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '$filled $noun · $total ₽',
+                        style: AppTextStyles.body.copyWith(
+                          color: AppColors.accentSoft,
                         ),
                       ),
-                  ],
+                      if (base) ...[
+                        const SizedBox(height: 6),
+                        ShoeAction(outfit: outfit, controller: controller),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-    );
-  }
-}
-
-String _slotImageUrl(Map<String, dynamic> pmap, String slot) {
-  final raw = pmap[slot];
-  if (raw is! Map) return '';
-  return '${raw['image_url'] ?? ''}';
-}
-
-class _OutfitSlotImage extends StatelessWidget {
-  const _OutfitSlotImage({
-    required this.imageUrl,
-    required this.icon,
-    required this.label,
-  });
-  final String imageUrl;
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Expanded(
-          child: imageUrl.trim().isEmpty
-              ? Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.bg,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.line),
-                  ),
-                  child: Icon(icon, color: AppColors.muted, size: 28),
-                )
-              : ProductFillImage(
-                  imageUrl: imageUrl,
-                  fit: BoxFit.contain,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          style: AppTextStyles.caption.copyWith(fontSize: 9),
-          maxLines: 1,
-        ),
-      ],
     );
   }
 }

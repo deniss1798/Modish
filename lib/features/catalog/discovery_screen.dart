@@ -10,6 +10,9 @@ import '../../core/widgets/product_image.dart';
 import '../products/models.dart';
 import '../products/product_detail_screen.dart';
 import 'catalogue_widgets.dart';
+import '../outfits/shoe_styling.dart';
+import 'shoe_preview.dart';
+import 'shoe_bookmarks.dart';
 
 class DiscoveryScreen extends StatefulWidget {
   const DiscoveryScreen({
@@ -17,10 +20,12 @@ class DiscoveryScreen extends StatefulWidget {
     required this.controller,
     this.initialCategory = '',
     this.initialQuery = '',
+    this.shoeSelection,
   });
   final AppController controller;
   final String initialCategory;
   final String initialQuery;
+  final ShoeSelection? shoeSelection;
 
   @override
   State<DiscoveryScreen> createState() => _DiscoveryScreenState();
@@ -29,6 +34,12 @@ class DiscoveryScreen extends StatefulWidget {
 class _DiscoveryScreenState extends State<DiscoveryScreen> {
   late final TextEditingController _query;
   late String _category;
+  late ShoeStyle _style;
+  String? _bookmarkedId;
+  ShoeStyle? _bookmarkedStyle;
+  String? _bookmarkKey;
+  bool _savingPair = false;
+  bool _pairMissing = false;
   late int _sessionEpoch;
   Timer? _debounce;
   int _request = 0;
@@ -50,6 +61,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   @override
   void initState() {
     super.initState();
+    _style = widget.shoeSelection?.styles.first ?? ShoeStyle.loafer;
     _query = TextEditingController(text: widget.initialQuery.trim());
     _category = _categories.containsKey(widget.initialCategory)
         ? widget.initialCategory
@@ -61,7 +73,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   @override
   void didUpdateWidget(covariant DiscoveryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.controller, widget.controller)) {
+    if (!identical(oldWidget.controller, widget.controller) ||
+        oldWidget.shoeSelection != widget.shoeSelection) {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
       _invalidateConsent();
@@ -106,14 +119,68 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     });
   }
 
-  void _acceptConsent() {
+  Future<void> _acceptConsent() async {
     if (!mounted || _sessionChanged || _consented) return;
     if (_sessionEpoch != widget.controller.navigationSessionEpoch) {
       _invalidateConsent();
       return;
     }
-    setState(() => _consented = true);
-    _load();
+    final selection = widget.shoeSelection;
+    setState(() {
+      _consented = true;
+      _loading = true;
+    });
+    if (selection != null) {
+      final key = ShoeBookmarks.keyFor(widget.controller.email, selection);
+      _bookmarkKey = key;
+      if (key != null) {
+        final generation = _request;
+        final saved = await ShoeBookmarks.read(key, selection);
+        if (!mounted || !_hasCurrentConsent || generation != _request) return;
+        if (saved != null) {
+          _style = saved.$1;
+          _bookmarkedStyle = _style;
+          _bookmarkedId = saved.$2;
+        }
+      }
+    }
+    await _load();
+  }
+
+  Future<void> _togglePair(Product pair) async {
+    final key = _bookmarkKey;
+    if (!mounted ||
+        !_hasCurrentConsent ||
+        _savingPair ||
+        key == null ||
+        !_products.contains(pair)) {
+      return;
+    }
+    final id = pair.id == _bookmarkedId ? null : pair.id;
+    final style = _style;
+    setState(() => _savingPair = true);
+    try {
+      await ShoeBookmarks.put(key, style, id);
+      if (mounted && _hasCurrentConsent) {
+        setState(() {
+          _bookmarkedId = id;
+          _bookmarkedStyle = id == null ? null : style;
+          _pairMissing = false;
+        });
+      }
+    } catch (_) {
+      if (mounted && _hasCurrentConsent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Не удалось запомнить выбор на телефоне. Повторите ещё раз.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingPair = false);
+    }
   }
 
   void _reset() {
@@ -166,9 +233,15 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       if (!widget.controller.supportsCatalogueDiscovery) {
         throw StateError('Catalogue discovery unavailable');
       }
+      final selection = widget.shoeSelection;
+      final style = _style;
       final data = await widget.controller.api.catalogueDiscovery(
-        category: _category,
-        query: _query.text.trim(),
+        category: selection == null ? _category : 'shoes',
+        query: selection == null
+            ? _query.text.trim()
+            : style.label.toLowerCase(),
+        maxPrice: selection?.maxPrice,
+        limit: selection == null ? 20 : 40,
         cursor: cursor,
       );
       if (!mounted ||
@@ -201,16 +274,43 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         throw const FormatException('Invalid catalogue cursor');
       }
       final merged = [..._products];
+      final savedId = _bookmarkedId;
+      var missing = false;
+      if (!more &&
+          selection != null &&
+          savedId != null &&
+          style == _bookmarkedStyle) {
+        var saved = rows.where((p) => p.id == savedId).firstOrNull;
+        if (saved == null) {
+          try {
+            final raw = await widget.controller.api.catalogueDiscoveryProduct(
+              savedId,
+            );
+            saved = Product.fromApi(raw);
+          } catch (_) {
+            // A stale local bookmark should never block browsing fresh offers.
+          }
+          if (!mounted || !_hasCurrentConsent || request != _request) return;
+        }
+        if (saved != null &&
+            saved.id == savedId &&
+            selection.accepts(saved, style)) {
+          merged.add(saved);
+        } else {
+          missing = true;
+        }
+      }
       final identities = merged
           .expand((product) => product.identityKeys)
           .toSet();
-      for (final product in rows) {
+      for (final product in selection?.arrange(rows, style) ?? rows) {
         if (identities.intersection(product.identityKeys).isEmpty) {
           merged.add(product);
           identities.addAll(product.identityKeys);
         }
       }
       setState(() {
+        if (!more) _pairMissing = missing;
         _products = merged;
         _cursor = hasMore ? nextCursor : null;
         _hasMore = hasMore;
@@ -274,8 +374,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             const SizedBox(height: 16),
             const Text('Размер не проверен', style: AppTextStyles.sectionTitle),
             const SizedBox(height: 12),
-            const Text(
-              'В этом каталоге можно посмотреть товары магазинов. Мы не проверяли, подойдёт ли вам их размер.',
+            Text(
+              widget.shoeSelection == null
+                  ? 'В этом каталоге можно посмотреть товары магазинов. Мы не проверяли, подойдёт ли вам их размер.'
+                  : 'Сравните обувь из каталога с вещами из образа. Мы не проверяли, подойдёт ли вам размер пары.',
               style: AppTextStyles.bodyMuted,
             ),
             const SizedBox(height: 12),
@@ -328,7 +430,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppColors.bg,
-    appBar: AppBar(title: const Text('Каталог магазинов')),
+    appBar: AppBar(
+      title: Text(
+        widget.shoeSelection == null ? 'Каталог магазинов' : 'Обувь к образу',
+      ),
+    ),
     body: SafeArea(
       top: false,
       child: Center(
@@ -345,146 +451,173 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     physics: const AlwaysScrollableScrollPhysics(),
                     slivers: [
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                        sliver: SliverToBoxAdapter(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const CatalogueSizeNotice(),
-                              const SizedBox(height: 16),
-                              TextField(
-                                key: const ValueKey('catalogue-query'),
-                                controller: _query,
-                                enabled: !_sessionChanged,
-                                maxLength: 160,
-                                textInputAction: TextInputAction.search,
-                                decoration: InputDecoration(
-                                  hintText: 'Название, категория или бренд',
-                                  counterText: '',
-                                  prefixIcon: const Icon(Icons.search),
-                                  suffixIcon: _query.text.isEmpty
-                                      ? null
-                                      : IconButton(
-                                          tooltip: 'Очистить поиск',
-                                          icon: const Icon(Icons.close),
-                                          onPressed: () {
-                                            _query.clear();
-                                            _queryChanged('');
-                                          },
-                                        ),
+                      if (widget.shoeSelection case final selection?)
+                        SliverToBoxAdapter(
+                          child: ShoePreview(
+                            selection: selection,
+                            style: _style,
+                            products: _products,
+                            bookmarkedId: _bookmarkedId,
+                            missing:
+                                _pairMissing && !_loading && _error == null,
+                            saving: _savingPair,
+                            onBookmark: _bookmarkKey == null
+                                ? null
+                                : _togglePair,
+                            onOpen: _openProduct,
+                            onStyle: (style) {
+                              if (!_hasCurrentConsent) return;
+                              _style = style;
+                              _load();
+                            },
+                          ),
+                        )
+                      else ...[
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                          sliver: SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const CatalogueSizeNotice(),
+                                const SizedBox(height: 16),
+                                TextField(
+                                  key: const ValueKey('catalogue-query'),
+                                  controller: _query,
+                                  enabled: !_sessionChanged,
+                                  maxLength: 160,
+                                  textInputAction: TextInputAction.search,
+                                  decoration: InputDecoration(
+                                    hintText: 'Название, категория или бренд',
+                                    counterText: '',
+                                    prefixIcon: const Icon(Icons.search),
+                                    suffixIcon: _query.text.isEmpty
+                                        ? null
+                                        : IconButton(
+                                            tooltip: 'Очистить поиск',
+                                            icon: const Icon(Icons.close),
+                                            onPressed: () {
+                                              _query.clear();
+                                              _queryChanged('');
+                                            },
+                                          ),
+                                  ),
+                                  onChanged: _queryChanged,
+                                  onSubmitted: (_) {
+                                    FocusScope.of(context).unfocus();
+                                    _load();
+                                  },
                                 ),
-                                onChanged: _queryChanged,
-                                onSubmitted: (_) {
-                                  FocusScope.of(context).unfocus();
-                                  _load();
-                                },
-                              ),
-                              const SizedBox(height: 12),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: _categories.entries
-                                    .map(
-                                      (entry) => ChoiceChip(
-                                        key: ValueKey(
-                                          'catalogue-category-${entry.key}',
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: _categories.entries
+                                      .map(
+                                        (entry) => ChoiceChip(
+                                          key: ValueKey(
+                                            'catalogue-category-${entry.key}',
+                                          ),
+                                          label: Text(entry.value),
+                                          selected: _category == entry.key,
+                                          onSelected: _sessionChanged
+                                              ? null
+                                              : (_) =>
+                                                    _categoryChanged(entry.key),
                                         ),
-                                        label: Text(entry.value),
-                                        selected: _category == entry.key,
-                                        onSelected: _sessionChanged
-                                            ? null
-                                            : (_) =>
-                                                  _categoryChanged(entry.key),
-                                      ),
-                                    )
-                                    .toList(),
-                              ),
-                            ],
+                                      )
+                                      .toList(),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                      SliverPadding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        sliver: SliverLayoutBuilder(
-                          builder: (context, constraints) {
-                            final width =
-                                (constraints.crossAxisExtent - 12) / 2;
-                            final scale = MediaQuery.textScalerOf(
-                              context,
-                            ).scale(1).clamp(1.0, double.infinity);
-                            return SliverGrid.builder(
-                              itemCount: _products.length,
-                              gridDelegate:
-                                  SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 2,
-                                    crossAxisSpacing: 12,
-                                    mainAxisSpacing: 12,
-                                    mainAxisExtent:
-                                        (width - 24) * 1.25 + 24 + 180 * scale,
-                                  ),
-                              itemBuilder: (context, index) {
-                                final product = _products[index];
-                                return Semantics(
-                                  button: true,
-                                  label:
-                                      'Открыть ${product.title}. Размер нужно уточнить у магазина.',
-                                  child: SoftCard(
-                                    padding: const EdgeInsets.all(12),
-                                    child: InkWell(
-                                      key: ValueKey(
-                                        'catalogue-product-${product.id}',
-                                      ),
-                                      onTap: () => _openProduct(product),
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          AspectRatio(
-                                            aspectRatio: 0.8,
-                                            child: ProductFillImage(
-                                              imageUrl: product.imageUrl,
-                                              showRetry: false,
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
+                        SliverPadding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          sliver: SliverLayoutBuilder(
+                            builder: (context, constraints) {
+                              final width =
+                                  (constraints.crossAxisExtent - 12) / 2;
+                              final scale = MediaQuery.textScalerOf(
+                                context,
+                              ).scale(1).clamp(1.0, double.infinity);
+                              return SliverGrid.builder(
+                                itemCount: _products.length,
+                                gridDelegate:
+                                    SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: 2,
+                                      crossAxisSpacing: 12,
+                                      mainAxisSpacing: 12,
+                                      mainAxisExtent:
+                                          (width - 24) * 1.25 +
+                                          24 +
+                                          180 * scale,
+                                    ),
+                                itemBuilder: (context, index) {
+                                  final product = _products[index];
+                                  return Semantics(
+                                    button: true,
+                                    label:
+                                        'Открыть ${product.title}. Размер нужно уточнить у магазина.',
+                                    child: SoftCard(
+                                      padding: const EdgeInsets.all(12),
+                                      child: InkWell(
+                                        key: ValueKey(
+                                          'catalogue-product-${product.id}',
+                                        ),
+                                        onTap: () => _openProduct(product),
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            AspectRatio(
+                                              aspectRatio: 0.8,
+                                              child: ProductFillImage(
+                                                imageUrl: product.imageUrl,
+                                                showRetry: false,
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                              ),
                                             ),
-                                          ),
-                                          const SizedBox(height: 10),
-                                          Text(
-                                            product.brand,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppTextStyles.caption,
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            product.title,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppTextStyles.body.copyWith(
-                                              fontWeight: FontWeight.w600,
+                                            const SizedBox(height: 10),
+                                            Text(
+                                              product.brand,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppTextStyles.caption,
                                             ),
-                                          ),
-                                          const SizedBox(height: 8),
-                                          Text(
-                                            '${formatPriceAmount(product.price)} ${product.currency == 'RUB' ? '₽' : product.currency}',
-                                            style: AppTextStyles.price.copyWith(
-                                              fontSize: 16,
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              product.title,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppTextStyles.body
+                                                  .copyWith(
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
                                             ),
-                                          ),
-                                          const SizedBox(height: 6),
-                                          MerchantSizeSummary(product: product),
-                                        ],
+                                            const SizedBox(height: 8),
+                                            Text(
+                                              '${formatPriceAmount(product.price)} ${product.currency == 'RUB' ? '₽' : product.currency}',
+                                              style: AppTextStyles.price
+                                                  .copyWith(fontSize: 16),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            MerchantSizeSummary(
+                                              product: product,
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                );
-                              },
-                            );
-                          },
+                                  );
+                                },
+                              );
+                            },
+                          ),
                         ),
-                      ),
+                      ],
                       SliverPadding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                         sliver: SliverToBoxAdapter(
@@ -524,18 +657,28 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                               if (!_loading &&
                                   _error == null &&
                                   _products.isEmpty)
-                                const SoftCard(
+                                SoftCard(
                                   child: Column(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      Text(
+                                      const Text(
                                         'Пока ничего не найдено',
                                         style: AppTextStyles.sectionTitle,
                                       ),
-                                      SizedBox(height: 8),
+                                      const SizedBox(height: 8),
                                       Text(
-                                        'Попробуйте другую категорию или более общий запрос.',
+                                        widget.shoeSelection == null
+                                            ? 'Попробуйте другую категорию или более общий запрос.'
+                                            : _hasMore
+                                            ? 'Посмотрите следующую страницу каталога.'
+                                            : widget
+                                                      .shoeSelection!
+                                                      .styles
+                                                      .length >
+                                                  1
+                                            ? 'В бюджете образа нет таких пар. Выберите другой фасон.'
+                                            : 'В бюджете образа пока нет подходящих пар.',
                                         style: AppTextStyles.bodyMuted,
                                       ),
                                     ],

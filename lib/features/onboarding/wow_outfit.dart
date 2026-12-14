@@ -29,7 +29,9 @@ class WowOutfit {
     return WowOutfit(
       id: '${json['id'] ?? ''}',
       title: title,
-      explanation: json['explanation'] as String?,
+      explanation: json['explanation'] == null
+          ? null
+          : cleanOutfitReason(json['explanation'] as String),
       itemCount: count,
       apiData: json,
     );

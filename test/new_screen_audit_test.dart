@@ -26,6 +26,7 @@ import 'package:modish/features/onboarding/upload_screen.dart';
 import 'package:modish/features/onboarding/welcome_screen.dart';
 import 'package:modish/features/onboarding/wow_outfit.dart';
 import 'package:modish/features/outfits/outfit_detail_screen.dart';
+import 'package:modish/features/outfits/shoe_styling.dart';
 import 'package:modish/features/products/models.dart' as prod;
 import 'package:modish/features/products/product_detail_screen.dart';
 import 'package:modish/features/profile/edit_profile_screen.dart';
@@ -109,6 +110,17 @@ Map<String, dynamic> _outfit(String id, {String scenario = 'daily'}) => {
     'shoes': _product('shoes', title: 'Лоферы из мягкой кожи', slot: 'shoes'),
   },
 };
+
+Map<String, dynamic> _base() {
+  final outfit = _outfit('clothes');
+  (outfit['products'] as Map).remove('shoes');
+  return {
+    ...outfit,
+    'completeness': 'clothing_base',
+    'total_price': 9198,
+    'explanation': 'Мягкие оттенки в вашем бюджете.',
+  };
+}
 
 class _AuditApi extends FakeApi {
   String catalogueState = 'full';
@@ -642,6 +654,24 @@ List<_Case> _cases() => [
     'outfits-full',
     (c) => HomeScreen(controller: c),
     prepare: (c) => c.tab = 1,
+    largeText: true,
+  ),
+  _Case(
+    'outfits-shoe-idea',
+    (c) => HomeScreen(controller: c),
+    prepare: (c) {
+      c.tab = 1;
+      c.outfits = [_base(), _outfit('evening', scenario: 'evening')];
+    },
+    largeText: true,
+  ),
+  _Case(
+    'shoe-catalogue',
+    (c) => DiscoveryScreen(
+      controller: c,
+      shoeSelection: ShoeSelection(_base(), budget: 25000),
+    ),
+    acceptCatalogue: true,
     largeText: true,
   ),
   _Case(

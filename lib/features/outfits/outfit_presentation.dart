@@ -14,11 +14,29 @@ String outfitScenarioLabel(String key) => switch (key.toLowerCase()) {
   _ => 'Персональный образ',
 };
 
-bool isClothingBaseOutfit(Map<String, dynamic> outfit) =>
-    outfit['completeness'] == 'clothing_base';
+bool isClothingBaseOutfit(Map<String, dynamic> outfit) {
+  final products = outfit['products'];
+  return products is Map &&
+      products['shoes'] is! Map &&
+      (products['one_piece'] is Map ||
+          (products['top'] is Map && products['bottom'] is Map));
+}
 
 const clothingBaseMessage =
-    'Обувь не подобрана. Показана основа образа из одежды.';
+    'Обувь на эскизе для примера. В цене только одежда.';
+
+String cleanOutfitReason(String text) {
+  final reason = text
+      .replaceAll(RegExp(r'engine:.*'), '')
+      .replaceAll(clothingBaseMessage, '')
+      .replaceAll('Обувь не подобрана. Показана основа образа из одежды.', '')
+      .replaceFirst(
+        RegExp(r'^[^.]+: (основа образа|одежда и обувь в одном образе)\.?'),
+        '',
+      )
+      .trim();
+  return reason.isEmpty ? '' : reason[0].toUpperCase() + reason.substring(1);
+}
 
 List<(String, IconData, String)> outfitSlots(
   Map<String, dynamic> products, {

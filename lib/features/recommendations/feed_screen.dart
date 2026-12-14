@@ -94,7 +94,8 @@ class _FeedScreenState extends State<FeedScreen> {
           child: Row(
             children: [
               const Expanded(child: EditorialHeading('Лента')),
-              if (compact && controller.supportsShoppingIntent)
+              if ((compact || card != null) &&
+                  controller.supportsShoppingIntent)
                 IconButton(
                   key: const ValueKey('open-shopping-intent'),
                   tooltip: 'Ваш запрос',
@@ -135,7 +136,7 @@ class _FeedScreenState extends State<FeedScreen> {
             ],
           ),
         ),
-        if (controller.supportsShoppingIntent && !compact)
+        if (controller.supportsShoppingIntent && !compact && card == null)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
             child: InkWell(
@@ -218,10 +219,13 @@ class _FeedScreenState extends State<FeedScreen> {
             related.isNotEmpty &&
             viewport.height >= relatedMinHeight) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: Text('С чем носить', style: AppTextStyles.sectionTitle),
+              child: Text(
+                'С чем носить',
+                style: AppTextStyles.screenTitle.copyWith(fontSize: 20),
+              ),
             ),
           ),
           SizedBox(
@@ -540,6 +544,7 @@ class _FeedImageCarouselState extends State<_FeedImageCarousel> {
     if (urls.length == 1) {
       return ProductFillImage(
         imageUrl: urls.first,
+        ambientBackdrop: true,
         borderRadius: widget.borderRadius,
       );
     }
@@ -555,6 +560,7 @@ class _FeedImageCarouselState extends State<_FeedImageCarousel> {
               itemBuilder: (context, i) {
                 return ProductFillImage(
                   imageUrl: urls[i],
+                  ambientBackdrop: true,
                   fallbackImageUrls: urls,
                   borderRadius: BorderRadius.zero,
                 );
@@ -596,7 +602,11 @@ class _ProductCardView extends StatelessWidget {
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: AppColors.card,
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xff3d302a), Color(0xff211d1a), Color(0xff191715)],
+        ),
         borderRadius: BorderRadius.circular(26),
         border: Border.all(color: const Color(0xFF39332B)),
       ),
@@ -646,7 +656,7 @@ class _ProductCardView extends StatelessWidget {
                 ),
               ),
               Padding(
-                padding: EdgeInsets.fromLTRB(16, compact ? 10 : 16, 16, 12),
+                padding: EdgeInsets.fromLTRB(16, compact ? 8 : 13, 16, 9),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -684,27 +694,41 @@ class _ProductCardView extends StatelessWidget {
                       p.title.isEmpty ? 'Товар' : p.title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        height: 1.25,
-                        fontWeight: FontWeight.w600,
+                      style: AppTextStyles.screenTitle.copyWith(
+                        fontSize: compact ? 17 : 20,
+                        height: 1.15,
                       ),
                     ),
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        Text(
-                          '${formatPriceAmount(p.price)} $currency',
-                          style: AppTextStyles.price.copyWith(fontSize: 20),
+                        Flexible(
+                          flex: 3,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '${formatPriceAmount(p.price)} $currency',
+                              style: AppTextStyles.price.copyWith(
+                                fontSize: 18,
+                                color: AppColors.accentSoft,
+                              ),
+                            ),
+                          ),
                         ),
                         if (p.oldPrice != null && p.oldPrice! > p.price) ...[
                           const SizedBox(width: 10),
-                          Text(
-                            '${formatPriceAmount(p.oldPrice!)} $currency',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.muted,
-                              decoration: TextDecoration.lineThrough,
+                          Flexible(
+                            flex: 2,
+                            child: Text(
+                              '${formatPriceAmount(p.oldPrice!)} $currency',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.muted,
+                                decoration: TextDecoration.lineThrough,
+                              ),
                             ),
                           ),
                         ],
@@ -768,7 +792,9 @@ class _ProductCardView extends StatelessWidget {
                                   'Почему это вам',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: AppTextStyles.caption,
+                                  style: AppTextStyles.caption.copyWith(
+                                    color: AppColors.accentSoft,
+                                  ),
                                 ),
                               ),
                             ],
