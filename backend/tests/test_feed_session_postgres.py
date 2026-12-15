@@ -272,6 +272,26 @@ class FeedSessionPostgresTests(unittest.TestCase):
         self.assertEqual(response, [])
         self.assert_delivery(response)
 
+    def test_concurrent_delivery_of_one_like_changes_revision_once(self):
+        sku = self.add_product('concurrent-feedback')
+        with Session(self.engine) as db:
+            before = db.get(User, self.user_id).recommendation_revision
+        barrier = threading.Barrier(2)
+        def like():
+            with Session(self.engine, autoflush=False) as db:
+                user = db.get(User, self.user_id)
+                barrier.wait(timeout=5)
+                return record_product_event(db, user, EventRequest(product_id=sku, event_type='like',
+                    client_event_id='concurrent-01', meta={'surface': 'feed'}))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(like) for _ in range(2)]
+            results = [job.result(timeout=10) for job in jobs]
+        self.assertEqual(sum(bool(result.get('idempotent')) for result in results), 1)
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(User, self.user_id).recommendation_revision, before + 1)
+            self.assertEqual(db.scalar(select(func.count()).select_from(RecommendationEventV2).where(
+                RecommendationEventV2.product_id == sku)), 1)
+
     def test_waiting_feedback_reloads_preloaded_taste_and_state_without_lost_likes(self):
         sku = self.add_product('concurrent-liked-item', brand='Concurrent Brand', colors=['blue'])
 

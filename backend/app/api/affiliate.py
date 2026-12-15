@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
@@ -9,8 +10,10 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..money import parse_rubles
 from ..models import AffiliateClick, Product, ProductSource
 from ..services.catalog.affiliate_link_service import resolve_outbound_url
+from ..services.catalog.stock_freshness import availability_snapshot
 from .deps import auth_scheme, get_db, user_from_token
 
 router = APIRouter(tags=["affiliate"])
@@ -23,13 +26,21 @@ def affiliate_click(
   db: Session = Depends(get_db),
   credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
   user_agent: str | None = Header(default=None, alias="User-Agent"),
+  expected_price: Decimal | None = None,
 ) -> dict[str, Any]:
   user = user_from_token(credentials, db)
   p = db.execute(select(Product).where(Product.id == product_id)).scalar_one_or_none()
-  if p is None or not p.is_active:
+  if p is None or not availability_snapshot(p).available:
     raise HTTPException(
       status_code=status.HTTP_404_NOT_FOUND,
       detail="Товар временно недоступен",
+    )
+  price = parse_rubles(p.price)
+  if (not price or p.currency not in {'RUB', 'RUR'}
+      or (expected_price is not None and price != expected_price)):
+    raise HTTPException(
+      status_code=status.HTTP_409_CONFLICT,
+      detail="Цена или наличие изменились. Обновите подборку.",
     )
   src: ProductSource | None = None
   if p.source_id:

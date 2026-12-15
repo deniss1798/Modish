@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -14,6 +15,7 @@ from app.api.recommendations import EventRequest, recommendations_events
 from app.db import Base
 from app.models import (
   FitProfile,
+  MetricEvent,
   Product,
   RecommendationEventV2,
   TasteProfile,
@@ -80,6 +82,7 @@ class FeedbackSemanticsTests(unittest.TestCase):
 
   def tearDown(self) -> None:
     self.db.close()
+    self.engine.dispose()
 
   def _send(self, event_type: str, meta: dict | None = None) -> dict:
     return recommendations_events(
@@ -88,11 +91,119 @@ class FeedbackSemanticsTests(unittest.TestCase):
       credentials=self.credentials,
     )
 
+  def test_concurrent_first_view_and_open_share_one_state_on_file_sqlite(self):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from threading import Barrier
+    from sqlalchemy.engine import URL
+    from app.services.product_event_service import record_product_event
+
+    with TemporaryDirectory() as root:
+      engine = create_engine(URL.create('sqlite', database=str(Path(root) / 'actions.db')))
+      try:
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine, autoflush=False)
+        with sessions.begin() as db:
+          db.add(User(id='test-owner', email='view@example.test', password_hash='unused'))
+          db.add(_product(product_id='same-product'))
+        gate = Barrier(2, timeout=10)
+
+        def send(action):
+          with sessions() as db:
+            owner = db.get(User, 'test-owner')
+            gate.wait()
+            return record_product_event(db, owner, EventRequest(
+              event_type=action, product_id='same-product', client_event_id='device-action-' + action))
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+          results = list(workers.map(send, ['view', 'open_product']))
+        self.assertEqual(len(results), 2)
+        with sessions() as db:
+          self.assertEqual(list(db.scalars(select(UserProductState.product_id))), ['same-product'])
+          self.assertCountEqual(db.scalars(select(RecommendationEventV2.event_type)), ['view', 'open_product'])
+          self.assertEqual(db.get(User, 'test-owner').recommendation_revision, 2)
+      finally:
+        engine.dispose()
+
   def _taste(self) -> TasteProfile:
     row = self.db.execute(
       select(TasteProfile).where(TasteProfile.user_id == self.user.id)
     ).scalar_one()
     return row
+
+  def _keyed(self, key, event='like', **meta):
+    return recommendations_events(EventRequest(event_type=event, product_id=self.product.id,
+      client_event_id=key, meta=meta), db=self.db, credentials=self.credentials)
+
+  def test_delivery_key_is_scoped_and_replay_changes_no_personal_evidence(self):
+    key = 'feedback-0001'
+    self._keyed(key, surface='feed', scenario='daily')
+    def snapshot():
+      return (self.user.recommendation_revision, self._taste().updated_at,
+              self.db.scalar(select(UserProductState)).event_strength,
+              sorted((f.id, f.positive_count, f.preference_score, f.confidence)
+                     for f in self.db.scalars(select(UserTasteFeature))),
+              set(self.db.scalars(select(MetricEvent.id))),
+              set(self.db.scalars(select(RecommendationEventV2.id))))
+    before = snapshot()
+    self.assertTrue(before[3])
+    replay = self._keyed(key, scenario='daily', surface='feed')
+    self.assertTrue(replay['idempotent'])
+    self.assertEqual(replay['weight'], 0)
+    for event, surface in [('like', 'other'), ('dislike', 'feed')]:
+      with self.assertRaises(HTTPException) as error:
+        self._keyed(key, event, surface=surface, scenario='daily')
+      self.assertEqual(error.exception.status_code, 409)
+      self.db.rollback()
+    self.assertEqual(before, snapshot())
+    self._keyed('feedback-0002', surface='feed', scenario='daily')
+    self.assertEqual(len(snapshot()[-1]), 2)
+    other = User(id=str(uuid4()), email='second@example.test', password_hash='unused')
+    self.db.add(other)
+    self.db.flush()
+    self.credentials = HTTPAuthorizationCredentials(scheme='Bearer', credentials=create_access_token(other.id))
+    self.assertEqual(self._keyed(key, surface='feed')['total_events'], 1)
+
+  def test_undo_replays_following_view_and_never_resurrects_duplicate(self):
+    from app.services.reaction_undo import undo_swipe
+    action = self._keyed('feedback-undo', surface='feed')
+    self._keyed('another-view', 'view', surface='feed')
+    owner = self.user.id
+    undo_swipe(self.db, owner, action['undo_id'])
+    self.db.commit()
+    self.assertTrue(undo_swipe(self.db, owner, action['undo_id'])['idempotent'])
+    self.assertTrue(self._keyed('feedback-undo', surface='feed')['idempotent'])
+    self.assertEqual(self._taste().style_weights, {'minimalism': 0.1})
+    self.assertEqual(self._taste().brand_weights, {})
+    self.assertEqual(self.db.scalar(select(UserProductState)).event_strength, 0.1)
+    self.assertIsNone(self.db.scalar(select(UserProductState)).hidden_until)
+    features = list(self.db.scalars(select(UserTasteFeature)))
+    self.assertTrue(features)
+    for row in features:
+      self.assertEqual(row.positive_count, 1)
+      self.assertAlmostEqual(row.preference_score, 0.02)
+
+  def test_undo_rejects_nonlatest_or_foreign_event(self):
+    from app.services.reaction_undo import undo_swipe
+    action = self._keyed('feedback-undo', surface='feed')
+    self._keyed('second-like', surface='feed')
+    other = User(id=str(uuid4()), email='another@example.test', password_hash='unused')
+    self.db.add(other)
+    self.db.commit()
+    for owner, code in [(other.id, 404), (self.user.id, 409)]:
+      with self.assertRaises(HTTPException) as error:
+        undo_swipe(self.db, owner, action['undo_id'])
+      self.assertEqual(error.exception.status_code, code)
+      self.db.rollback()
+
+  def test_late_redundant_save_cannot_reverse_a_later_unsave(self):
+    self._keyed('saving-001', 'save')
+    self.assertTrue(self._keyed('saving-002', 'save')['idempotent'])
+    self._keyed('saving-003', 'unsave')
+    for key in ('saving-001', 'saving-002'):
+      self.assertTrue(self._keyed(key, 'save')['idempotent'])
+    self.assertEqual(sorted(self.db.scalars(select(RecommendationEventV2.event_type))), ['save', 'unsave'])
 
   def test_event_config_weights_and_aliases(self) -> None:
     self.assertEqual(normalize_event_type("buy_click"), "affiliate_click")

@@ -8,6 +8,13 @@ import 'package:modish/features/outfits/outfits_screen.dart';
 import 'app_regressions_test.dart' show FakeApi, product;
 
 class Release7Api extends FakeApi {
+  @override
+  Future<List<Map<String, dynamic>>> savedAlternatives(
+    String productId,
+  ) async => [
+    {...product('replacement'), 'title': 'Лоферы кожаные'},
+  ];
+
   Completer<void>? analysis;
   List<Map<String, dynamic>> storedOutfits = [];
   final generatedScenarios = <String>[];
@@ -35,6 +42,32 @@ class Release7Api extends FakeApi {
 }
 
 void main() {
+  testWidgets(
+    'Unavailable saved product offers alternatives without removing it',
+    (tester) async {
+      final c = AppController(apiClient: Release7Api())
+        ..savedProductRows = [
+          {
+            'product': {
+              ...product('saved'),
+              'availability_state': 'unavailable',
+            },
+          },
+        ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SavedScreen(controller: c)),
+        ),
+      );
+      expect(find.text('Нет в наличии'), findsOneWidget);
+      await tester.tap(find.text('Найти замену'));
+      await tester.pumpAndSettle();
+      expect(find.text('Лоферы кожаные'), findsOneWidget);
+      expect(c.savedProductRows.single['product']['id'], 'saved');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'Saved shows only selected category and removes without resetting feed',
     (tester) async {

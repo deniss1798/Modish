@@ -120,6 +120,32 @@ class ShoppingIntentTests(unittest.TestCase):
     def create(self, text='Чёрные брюки в офис до 7000', request_id=None):
         return intents.create_intent(self.db, self.user, text=text, request_id=request_id or uuid4().hex)
 
+    def test_coverage_separates_missing_stock_alias_unknown_sizes_and_currency(self):
+        from app.services.catalog.coverage import coverage_report
+        original = self.product()
+        self.product(image_url=original.image_url)
+        self.product(currency='USD')
+        self.product(is_available=0)
+        self.product(available_sizes=[])
+        report = coverage_report(self.db, checked_at=datetime.now(timezone.utc))
+        self.assertEqual(report['totals']['distinct'], 1)
+        self.assertEqual(report['totals']['duplicates'], 1)
+        self.assertEqual(report['totals']['unconfirmed_size'], 1)
+        self.assertEqual([row['count'] for row in report['cells']], [0, 1, 1])
+        results = intents.intent_response(self.db, self.user, self.create(), remember=True)
+        self.assertEqual(len(results['products']), 1)
+
+    def test_learn_from_archived_brand_evidence_without_selling_it(self):
+        from app.services.explicit_preferences import update_manual
+        from app.services.mie_scoring import load_user_taste_feature_map
+        for _ in range(2):
+            self.product(brand='Archive', style_tags=['elegant'], is_available=0)
+        update_manual(self.db, self.user.id, dict(favorite_brands=['Archive'], avoid_brands=[],
+            favorite_styles=[], avoid_styles=[]))
+        features = load_user_taste_feature_map(self.db, user_id=self.user.id)
+        self.assertEqual(features['style', 'elegant'], (.35, .35))
+        self.assertFalse(intents.intent_response(self.db, self.user, self.create(), remember=True)['products'])
+
     def test_exact_size_price_color_and_stock_precede_score(self):
         good = self.product()
         self.product(price=7001)

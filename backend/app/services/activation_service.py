@@ -25,7 +25,7 @@ from .product_identity import product_identity_keys
 # Keep the original policy/scoring names available to existing callers.
 from .activation_policy import (
     STYLES, STYLE_LABELS, CATEGORIES, SEGMENT_BUDGETS, EXCLUDED_SOURCES,
-    features, confirmed_size, product_ok,
+    features, confirmed_size, product_ok, activation_ceiling,
 )
 from .profile_repository import load_preferences as _preferences
 from .personalization_scoring import AffinityScorer, affinity_score as _affinity, load_ranking_seen_counts
@@ -132,7 +132,7 @@ def _required_roles_available(db, *, required_roles, conditions, hidden, hidden_
 def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=False, filters=None,
                    context=None, taste_features=None, scorer=None, preferences=None, source=None,
                    required_roles=(), outfit_scenario=None, outfit_evaluations=None,
-                   outfit_excluded_keys=()):
+                   outfit_excluded_keys=(), taste_only=False):
     """Full-catalog queries per category; no fresh-item cutoff or embeddings."""
     profile, fit, taste = preferences or _preferences(db, user)
     from .mie_scoring import load_user_taste_feature_map
@@ -195,7 +195,7 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
         Product.is_deleted_from_feed == 0,
         Product.is_active == 1, Product.is_available == 1,
         Product.gender_target == fit.gender_target,
-        Product.price.between(300, min(25000, int(fit.budget_max))),
+        Product.price.between(300, activation_ceiling(fit, taste_only=taste_only)),
         func.lower(Product.source).notin_(EXCLUDED_SOURCES),
     ]
     if source:
@@ -242,7 +242,7 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
             for product in candidates:
                 check_ranking_budget(db)
                 if product.id in hidden: continue
-                if not product_ok(product, fit, session, rules=rules): continue
+                if not product_ok(product, fit, session, rules=rules, taste_only=taste_only): continue
                 if restrict_categories and not (features(product)['category'] & interests): continue
                 if filters and filters.active and not filters.matches(product): continue
                 if context is not None and not context.allows(product): continue
@@ -329,6 +329,15 @@ def diverse_products(products, limit, *, exploration=False, allow_category_fallb
         midpoint = len(indexes)//2
         if explore:
             indexes = indexes[midpoint:] + indexes[:midpoint]
+        # Prefer another merchant among nearby qualified candidates, without
+        # crossing the exploration boundary or making a seller mandatory.
+        if len(result) >= 2:
+            def seller(p):
+                return getattr(p, 'source_id', None) or getattr(p, 'source', None)
+            last = seller(result[-1])
+            if last and last == seller(result[-2]):
+                end = min(8, len(indexes) - midpoint if explore else len(indexes))
+                indexes[:end] = sorted(indexes[:end], key=lambda i: seller(remaining[i]) in (None, last))
         chosen = None
         # Brand variety is a preference, not an availability constraint. A
         # dominant affordable brand must not strand onboarding below 15 cards
@@ -429,8 +438,15 @@ def _require_activation_gender(fit):
         raise HTTPException(status_code=409, detail='Явно выберите женский гардероб в настройках.')
 
 
-def swipe_deck(db, user, session, *, read_only=False):
+def swipe_card(product, fit, *, taste_only):
     from ..schemas.api_product import product_to_api
+    item = product_to_api(product)
+    if taste_only and as_rubles(product.price) > as_rubles(fit.budget_max):
+        item['above_budget'] = True
+    return item
+
+
+def swipe_deck(db, user, session, *, read_only=False, taste_only=False):
     if not read_only:
         lock_user(db, user)
     profile, fit, _ = _preferences(db, user)
@@ -443,7 +459,7 @@ def swipe_deck(db, user, session, *, read_only=False):
     remaining = []
     for pid in ids:
         product = products.get(pid)
-        if pid in rated or product is None or not product_ok(product, fit, session, rules=rules):
+        if pid in rated or product is None or not product_ok(product, fit, session, rules=rules, taste_only=taste_only):
             continue
         keys = product_identity_keys(product)
         if keys & seen:
@@ -454,20 +470,20 @@ def swipe_deck(db, user, session, *, read_only=False):
     target = 30 if count >= MIN_SWIPES and not can_complete(session) else SWIPE_TARGET
     need = max(0, target - count - len(remaining))
     if need:
-        pool = candidate_pool(db, user, session, exclude_ids=ids)
-        extra = diverse_products(pool, need)
+        pool = candidate_pool(db, user, session, exclude_ids=ids, taste_only=taste_only)
+        extra = diverse_products(pool, need, exploration=taste_only, exploration_offset=count + len(remaining))
         remaining.extend(extra)
         ids = ids + [p.id for p in extra]
     if read_only:
         db.info['prepared_swipe_product_ids'] = tuple(ids)
     else:
         session.swipe_product_ids = ids
-    return {'products': [product_to_api(p) for p in remaining], 'rated': count, 'target': target,
+    return {'products': [swipe_card(p, fit, taste_only=taste_only) for p in remaining], 'rated': count, 'target': target,
             'minimum': MIN_SWIPES, 'can_continue': can_complete(session)}
 
 
 @profile_input_writer('user')
-def swipe_feedback(db, user, session, product_id, reaction):
+def swipe_feedback(db, user, session, product_id, reaction, *, taste_only=False):
     from ..schemas.product_event import EventRequest
     from .product_event_service import record_product_event
     lock_user(db, user)
@@ -478,19 +494,21 @@ def swipe_feedback(db, user, session, product_id, reaction):
     if reaction not in {'like', 'dislike', 'unavailable'} or product_id not in (session.swipe_product_ids or []):
         raise HTTPException(status_code=400, detail='Оцените вещь из текущей подборки Style Swipe.')
     ratings = dict(session.swipes_json or {})
+    accepted = {}
     if product_id not in ratings:
         if reaction != 'unavailable':
             product = db.get(Product, product_id)
-            if product is None or not product_ok(product, fit, session, rules=load_rules_by_source_id(db)):
+            if product is None or not product_ok(product, fit, session, rules=load_rules_by_source_id(db), taste_only=taste_only):
                 raise HTTPException(status_code=409, detail='Карточка больше не подходит вашим параметрам. Обновите подборку.')
-            record_product_event(db, user, EventRequest(product_id=product_id, event_type=reaction,
-                meta={'surface':'style_swipe', 'activation_version':1}), commit=False)
+            accepted = record_product_event(db, user, EventRequest(product_id=product_id, event_type=reaction,
+                meta={'surface':'style_swipe', 'activation_version':1}), commit=False, taste_only=taste_only)
         ratings[product_id] = reaction
         session.swipes_json = ratings
         session.updated_at = datetime.now(timezone.utc)
         db.flush()
     count = rated_count(session)
-    return {'rated': count, 'minimum': MIN_SWIPES, 'target': SWIPE_TARGET, 'can_continue': can_complete(session)}
+    return {'rated': count, 'minimum': MIN_SWIPES, 'target': SWIPE_TARGET, 'can_continue': can_complete(session),
+            **({'undo_id': accepted['undo_id']} if 'undo_id' in accepted else {})}
 
 
 def _matched_confirmed_size(product, fit):

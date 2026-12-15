@@ -48,6 +48,7 @@ class ActivationPreferencesRequest(BaseModel):
 
 
 class StyleSwipeRequest(BaseModel):
+  taste_only: bool = False
   product_id: str = Field(max_length=36)
   reaction: str = Field(pattern='^(like|dislike|unavailable)$')
 
@@ -75,21 +76,24 @@ def activation_preferences(payload: ActivationPreferencesRequest, db: Session = 
 
 
 @router.get('/style-swipe')
-def get_style_swipe(db: Session = Depends(get_db), credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+def get_style_swipe(db: Session = Depends(get_db),
+                    credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
+                    taste_only: bool = False):
   from ..services.activation_deck_session import build_swipe_deck
   user = user_from_token(credentials, db)
   user_id, bind = user.id, db.get_bind()
   if db.new or db.dirty or db.deleted:
     raise RuntimeError('Style Swipe request cannot own uncommitted writes')
   db.close()
-  return build_swipe_deck(bind, user_id)
+  return build_swipe_deck(bind, user_id, taste_only=taste_only)
 
 
 @router.post('/style-swipe')
 def post_style_swipe(payload: StyleSwipeRequest, db: Session = Depends(get_db), credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
   from ..services.activation_service import swipe_feedback
   user = user_from_token(credentials, db)
-  result = swipe_feedback(db, user, _activation(db, user), payload.product_id, payload.reaction)
+  result = swipe_feedback(db, user, _activation(db, user), payload.product_id, payload.reaction,
+                          taste_only=payload.taste_only)
   db.commit()
   return result
 

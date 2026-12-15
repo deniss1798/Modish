@@ -24,6 +24,31 @@ from .outfit_policy import MAX_RECOMMENDED_OUTFITS, requested_outfit_count
 SLOT_OPTIONS = (('top', 'bottom', 'shoes'), ('one_piece', 'shoes'))
 
 
+def styling_adjustment(a, b):
+    """Bounded tie-breaks on documented attributes, never reject unknown DNA."""
+    bonus = 0.
+    if a.get('color') and b.get('color'):
+        colors = a['color'] | b['color']
+        if a['color'] & b['color'] or colors & {'white', 'black', 'grey', 'gray', 'beige'}:
+            bonus += .015
+        elif len(colors) > 3:
+            bonus -= .015
+    if a.get('material') and b.get('material'):
+        fabrics = a['material'] | b['material']
+        if {'linen', 'wool'} <= fabrics:
+            bonus -= .02
+        elif a['material'] & b['material']:
+            bonus += .01
+    if a.get('style', set()) & b.get('style', set()):
+        bonus += .015
+    shapes = [facts.get('silhouette', set()) | facts.get('fit', set()) for facts in (a, b)]
+    if all(shapes):
+        volume = [bool(values & {'oversized', 'wide', 'loose'}) for values in shapes]
+        if sum(volume) == 1:
+            bonus += .01
+    return bonus
+
+
 def outfit_problem(products, fit, spec):
     if set(products) not in [set(option) for option in SLOT_OPTIONS]:
         return 'incomplete_outfit'
@@ -114,11 +139,18 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
     options = [slots for slots in SLOT_OPTIONS if set(locked) <= set(slots)
         and all(slot in locked or role_ids.get(slot) for slot in slots)]
     if not options:
+        if 'shoes' not in locked and not role_ids.get('shoes'):
+            stats['shoes_missing'] = 1
         return []
     top, cheap = {}, {}
     seen = set()
     for excluded in db.scalars(select(Product).where(Product.id.in_(list(excluded_ids)))):
         seen.update(product_identity_keys(excluded))
+    for item in locked.values():
+        identities = product_identity_keys(item)
+        if seen & identities:
+            return []
+        seen.update(identities)
     # Shoes are common to every supported composition. Probe that role first;
     # if all fail exact admission, no other full product rows need loading.
     required = set().union(*map(set, options)) - set(locked)
@@ -163,6 +195,8 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
                     elif entry[:2] > heap[0][:2]:
                         heapq.heapreplace(heap, entry)
         if not top.get(slot):
+            if slot == "shoes":
+                stats["shoes_missing"] = 1
             options = [option for option in options if slot not in option]
             if not options:
                 return []
@@ -178,6 +212,16 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
     def compatible(left, right):
         return pair_compatible(all_products[left], all_products[right])
 
+    @lru_cache(maxsize=96)
+    def attributes(pid):
+        return intent_facts(all_products[pid])
+
+    @lru_cache(maxsize=2048)
+    def pairing(left, right):
+        return styling_adjustment(attributes(left), attributes(right))
+
+    from .explicit_preferences import pair_bonus, pair_scores
+    ratings = pair_scores(db, user.id)
     best = []
     for slots in SLOT_OPTIONS:
         if not set(locked) <= set(slots) or any(not pools.get(slot) for slot in slots):
@@ -192,6 +236,10 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
             if not all(compatible(a.id, b.id) for i, a in enumerate(group) for b in group[i + 1:]):
                 continue
             score = sum(scores[p.id] for p in group) / len(group)
+            score += sum(pairing(a.id, b.id) for i, a in enumerate(group)
+                         for b in group[i + 1:]) / len(group)
+            if ratings:
+                score += pair_bonus(ratings, (p.id for p in group))
             identity = ':'.join(p.id for p in group)
             entry = (score, identity, dict(zip(slots, group)))
             if len(best) < 200:

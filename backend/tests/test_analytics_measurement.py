@@ -1,10 +1,11 @@
 """Separate delivery/request telemetry from actual first-session actions."""
 import unittest
-from datetime import datetime, timezone
+from decimal import Decimal
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import uuid4
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -19,6 +20,14 @@ from app.services.recommendation_engine import ScoredProduct
 
 
 class AnalyticsMeasurementTests(unittest.TestCase):
+    def test_mobile_onboarding_event_accepts_version_but_not_free_text(self):
+        from app.api.profile import MetricEventRequest
+        from pydantic import ValidationError
+        self.assertEqual(MetricEventRequest(name='onboarding_v2_completed').name, 'onboarding_v2_completed')
+        for invalid in ('2event', 'bad event', 'a', 'a' * 65, 'completed\n'):
+            with self.assertRaises(ValidationError):
+                MetricEventRequest(name=invalid)
+
     def setUp(self):
         self.engine = create_engine('sqlite:///:memory:')
         Base.metadata.create_all(self.engine)
@@ -38,10 +47,59 @@ class AnalyticsMeasurementTests(unittest.TestCase):
             issued_feed_ids=[pid]))
         self.db.flush()
 
-    def request_url(self):
+    def test_retention_uses_mature_registrations_and_distinct_real_exposures(self):
+        from app.services.learning_metrics import learning_arm, learning_report
+        from app.models import RecommendationEventV2 as Event
+        now = datetime(2026, 12, 15, 16, tzinfo=timezone.utc)
+        self.user.created_at = now - timedelta(days=2)
+        self.db.add(User(id='inactive', email='inactive@example.test', password_hash='unused',
+                         created_at=self.user.created_at))
+        for index, event in enumerate(('view', 'like', 'save', 'undone')):
+            self.db.add(Event(id=str(uuid4()), user_id=self.user.id, product_id=self.product.id,
+                event_type=event, created_at=self.user.created_at + timedelta(days=1, seconds=index),
+                meta_json={'surface': 'feed', 'learning_arm': 'standard'}))
+        self.db.flush()
+        result = learning_report(self.db, now - timedelta(days=7), now)
+        self.assertEqual(result['retention_utc']['D1'], {'eligible': 2, 'returned': 1, 'rate': .5})
+        self.assertIsNone(result['retention_utc']['D7']['rate'])
+        self.assertEqual(result['first_positive']['median_seconds'], 86401)
+        self.assertEqual(result['feed_by_arm']['standard']['accepted'], 1)
+        self.assertIsNone(result['confirmed_purchases'])
+        with patch.dict('os.environ', {'MODISH_LEARNING_EXPERIMENT': 'recent_v1'}):
+            self.assertEqual({learning_arm(str(i)) for i in range(50)}, {'control', 'recent_v1'})
+
+    def request_url(self, expected_price=None):
         request = Request({'type': 'http', 'client': ('127.0.0.1', 12345)})
         with patch('app.api.affiliate.user_from_token', return_value=self.user):
-            return affiliate_click(self.product.id, request, self.db, credentials=None, user_agent='test')
+            return affiliate_click(self.product.id, request, self.db, credentials=None, user_agent='test',
+                                   expected_price=expected_price)
+
+    def test_changed_price_rejects_link_before_click_even_for_one_kopeck(self):
+        self.product.price = Decimal('2000.01')
+        self.db.flush()
+        with self.assertRaises(HTTPException) as error:
+            self.request_url(Decimal('2000.00'))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertIsNone(self.db.scalar(select(AffiliateClick)))
+        self.assertTrue(self.request_url(Decimal('2000.01'))['click_id'])
+
+    def test_recheck_stock_before_resolving_link_or_counting_click(self):
+        for field, value in [('last_seen_in_feed_at', datetime.now(timezone.utc) - timedelta(hours=73)),
+                             ('last_seen_in_feed_at', None), ('is_deleted_from_feed', 1),
+                             ('is_available', 0), ('availability_status', 'unknown'),
+                             ('availability_status', 'out_of_stock')]:
+            with self.subTest(field=field, value=value):
+                previous = getattr(self.product, field)
+                setattr(self.product, field, value)
+                self.db.flush()
+                with patch('app.api.affiliate.resolve_outbound_url') as resolve:
+                    with self.assertRaises(HTTPException) as error:
+                        self.request_url()
+                    self.assertEqual(error.exception.status_code, 404)
+                    resolve.assert_not_called()
+                setattr(self.product, field, previous)
+        self.db.flush()
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(AffiliateClick)), 0)
 
     def test_url_request_keeps_raw_click_but_only_launch_event_updates_first_session(self):
         record_exposure_event(self.db, self.user, self.product.id, 'view', surface='feed')

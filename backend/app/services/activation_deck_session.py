@@ -10,8 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from ..models import ActivationSession, FitProfile, Product, User
-from ..schemas.api_product import product_to_api
-from .activation_service import MIN_SWIPES, can_complete, product_ok, rated_count, swipe_deck
+from .activation_service import MIN_SWIPES, can_complete, product_ok, rated_count, swipe_card, swipe_deck
 from .product_identity import product_identity_keys
 from .profile_repository import ensure_style_profile, ensure_taste_profile
 from .recommendation_publication import ProductEvidence, identity_projection, identity_signature, lock_catalogue, product_evidence
@@ -29,6 +28,7 @@ class DeckProposal:
     excluded_ids: tuple[str, ...]
     excluded_identity_signature: str
     target: int
+    taste_only: bool
 
 
 def _allocation_signature(ids):
@@ -50,7 +50,7 @@ def _activation(db, user_id):
     return session
 
 
-def _prepare(sessions, user_id):
+def _prepare(sessions, user_id, *, taste_only=False):
     with sessions() as db:
         if db.get_bind().dialect.name == 'postgresql':
             db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
@@ -66,13 +66,13 @@ def _prepare(sessions, user_id):
                     keys.update(product_identity_keys(row))
         allocation_signature = _allocation_signature(activation.swipe_product_ids)
         signature = profile_input_signature(db, user_id)
-        response = swipe_deck(db, user, activation, read_only=True)
+        response = swipe_deck(db, user, activation, read_only=True, taste_only=taste_only)
         ids = [row['id'] for row in response['products'][:30]]
         products = {p.id: p for p in db.scalars(select(Product).where(Product.id.in_(ids)))} if ids else {}
         finalists = tuple(ProductEvidence(pid, products[pid].source_id, product_evidence(products[pid])) for pid in ids)
         check_ranking_budget(db)
         return DeckProposal(user.recommendation_revision, signature, allocation_signature, finalists,
-            db.info['prepared_swipe_product_ids'], excluded_ids, identity_signature(keys), response['target'])
+            db.info['prepared_swipe_product_ids'], excluded_ids, identity_signature(keys), response['target'], taste_only)
 
 
 def _publish(sessions, user_id, proposal):
@@ -90,9 +90,9 @@ def _publish(sessions, user_id, proposal):
             for row in proposal.finalists:
                 product = catalogue.products.get(row.product_id)
                 if (product is None or catalogue.evidence[row.product_id] != row.evidence
-                        or not product_ok(product, fit, activation, rules=catalogue.rules)):
+                        or not product_ok(product, fit, activation, rules=catalogue.rules, taste_only=proposal.taste_only)):
                     raise RecommendationSnapshotChanged()
-                accepted.append(product_to_api(product))
+                accepted.append(swipe_card(product, fit, taste_only=proposal.taste_only))
             activation.swipe_product_ids = list(proposal.allocation)
             response = {'products': accepted, 'rated': rated_count(activation), 'target': proposal.target,
                 'minimum': MIN_SWIPES, 'can_continue': can_complete(activation)}
@@ -100,7 +100,7 @@ def _publish(sessions, user_id, proposal):
         return response
 
 
-def build_swipe_deck(bind, user_id):
+def build_swipe_deck(bind, user_id, *, taste_only=False):
     sessions = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)
     try:
         with sessions() as db:
@@ -112,7 +112,7 @@ def build_swipe_deck(bind, user_id):
         for attempt in range(2):
             preparing = True
             try:
-                proposal = _prepare(sessions, user_id)
+                proposal = _prepare(sessions, user_id, taste_only=taste_only)
                 preparing = False
                 return _publish(sessions, user_id, proposal)
             except RecommendationSnapshotChanged:

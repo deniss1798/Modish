@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.deps import create_access_token, get_db
+from app.api.affiliate import router as affiliate_router
 from app.api.products import router as products_router
 from app.api.recommendations import router as reactions_router
 from app.db import Base
@@ -75,6 +76,7 @@ class ReactionRerankTests(unittest.TestCase):
                             created_at=datetime.now(timezone.utc) - timedelta(days=31)))
                 db.commit()
             app = FastAPI()
+            app.include_router(affiliate_router)
             app.include_router(products_router)
             app.include_router(reactions_router)
 
@@ -104,6 +106,36 @@ class ReactionRerankTests(unittest.TestCase):
             last_seen_in_feed_at=datetime.now(timezone.utc))
         fields.update(changes)
         return Product(**fields)
+
+    def test_mobile_delivery_and_checkout_contract_across_http_requests(self):
+        with self.scenario():
+            path = '/recommendations/events'
+            vote = dict(event_type='like', product_id='holdout-blue', meta={'surface': 'feed'},
+                        client_event_id='mobile-delivery-0001')
+            first = self.client.post(path, headers=self.headers, json=vote)
+            self.assertEqual(first.status_code, 200)
+            retry = self.client.post(path, headers=self.headers, json=vote)
+            self.assertTrue(retry.json()['idempotent'])
+            self.assertEqual(retry.json()['total_events'], first.json()['total_events'])
+            conflict = self.client.post(path, headers=self.headers, json={**vote, 'product_id': 'holdout-red'})
+            self.assertEqual(conflict.status_code, 409)
+            invalid = self.client.post(path, headers=self.headers, json={**vote, 'client_event_id': '?bad'})
+            self.assertEqual(invalid.status_code, 422)
+            path = '/affiliate/click/holdout-blue'
+            price = {'expected_price': '1599.50'}
+            self.assertEqual(self.client.post(path, headers=self.headers, params=price).status_code, 200)
+            with self.sessions() as db:
+                db.get(Product, 'holdout-blue').price = Decimal('1599.51')
+                db.commit()
+            changed = self.client.post(path, headers=self.headers, params=price)
+            self.assertEqual(changed.status_code, 409)
+            self.assertNotIn('url', changed.json())
+            with self.sessions() as db:
+                db.get(Product, 'holdout-blue').availability_status = 'out_of_stock'
+                db.commit()
+            unavailable = self.client.post(path, headers=self.headers)
+            self.assertEqual(unavailable.status_code, 404)
+            self.assertNotIn('url', unavailable.json())
 
     def feed(self, *, holdouts_only=False):
         params = [('limit', 20), ('categories', 'tops')]

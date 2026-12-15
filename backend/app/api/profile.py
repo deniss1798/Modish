@@ -49,7 +49,7 @@ class UserPreferencesPatchRequest(BaseModel):
 
 
 class MetricEventRequest(BaseModel):
-  name: str = Field(pattern="^[a-z_]{3,64}$")
+  name: str = Field(pattern="^[a-z_][a-z0-9_]{2,63}$")
   meta: dict[str, Any] | None = None
 
 
@@ -71,7 +71,8 @@ def profile_brief(
   fp = db.execute(select(FitProfile).where(FitProfile.user_id == user.id)).scalar_one_or_none()
   tp = ensure_taste_profile(db, user.id)
   events = db.execute(
-    select(func.count()).select_from(RecommendationEventV2).where(RecommendationEventV2.user_id == user.id)
+    select(func.count()).select_from(RecommendationEventV2).where(RecommendationEventV2.user_id == user.id,
+        RecommendationEventV2.event_type != "undone")
   ).scalar_one()
   events = int(events or 0)
   saved = db.execute(
@@ -127,7 +128,7 @@ def saved_products(
       RecommendationEventV2.event_type.in_(["save", "unsave"]),
       RecommendationEventV2.product_id.is_not(None),
     )
-    .order_by(RecommendationEventV2.created_at.desc())
+    .order_by(RecommendationEventV2.created_at.desc(), RecommendationEventV2.id.desc())
     .limit(min(400, max(1, limit * 4)))
   ).all()
   # У каждого товара берём только последнее событие save/unsave (порядок — от новых к старым).
@@ -147,6 +148,22 @@ def saved_products(
   ]
   out.sort(key=lambda x: x["saved_at"], reverse=True)
   return out[: min(200, max(1, limit))]
+
+
+@router.get("/saved-products/{product_id}/alternatives")
+def saved_product_alternatives(
+  product_id: str,
+  db: Session = Depends(get_db),
+  credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
+) -> list[dict[str, Any]]:
+  from ..schemas.api_product import product_to_api
+  from ..services.saved_alternatives import alternatives, saved_by
+
+  user = user_from_token(credentials, db)
+  source = db.get(Product, product_id) if saved_by(db, user.id, product_id) else None
+  if source is None:
+    raise HTTPException(status_code=404, detail="Вещи нет в сохранённом.")
+  return [product_to_api(p) for p in alternatives(db, user.id, source)]
 
 
 @router.patch("/users/me/preferences")

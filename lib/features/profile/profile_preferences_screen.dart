@@ -91,7 +91,38 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                           style: AppTextStyles.bodyMuted,
                         ),
                         const SizedBox(height: 20),
-                        if (!preferences.hasAny)
+                        if (_owner.supportsStylist) ...[
+                          SoftCard(
+                            child: ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(
+                                Icons.tune,
+                                color: AppColors.accent,
+                              ),
+                              title: const Text('Мои бренды и стили'),
+                              subtitle: const Text(
+                                'Что показывать чаще или реже',
+                              ),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      _PreferenceEditor(controller: _owner),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                        ],
+                        if (!preferences.hasAny &&
+                            !(_owner.tasteProfile['manual_preferences']
+                                    is Map &&
+                                (_owner.tasteProfile['manual_preferences']
+                                        as Map)
+                                    .values
+                                    .any(
+                                      (list) => list is List && list.isNotEmpty,
+                                    )))
                           const SoftCard(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,4 +237,159 @@ List<String> _positiveWeights(dynamic raw) {
         (a, b) => num.parse('${b.value}').compareTo(num.parse('${a.value}')),
       );
   return entries.map((entry) => '${entry.key}').toList();
+}
+
+class _PreferenceEditor extends StatefulWidget {
+  const _PreferenceEditor({required this.controller});
+  final AppController controller;
+  @override
+  State<_PreferenceEditor> createState() => _PreferenceEditorState();
+}
+
+class _PreferenceEditorState extends State<_PreferenceEditor> {
+  late final int _epoch = widget.controller.navigationSessionEpoch;
+  final _brands = <String, TextEditingController>{};
+  final _styles = <String, Set<String>>{};
+  bool _busy = false;
+  String? _error;
+  @override
+  void initState() {
+    super.initState();
+    final preferences =
+        widget.controller.tasteProfile['manual_preferences'] as Map? ?? {};
+    for (final kind in ['favorite', 'avoid']) {
+      _brands[kind] = TextEditingController(
+        text: (preferences['${kind}_brands'] as List? ?? []).join(', '),
+      );
+      _styles[kind] = (preferences['${kind}_styles'] as List? ?? [])
+          .whereType<String>()
+          .toSet();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final field in _brands.values) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_busy || widget.controller.navigationSessionEpoch != _epoch) return;
+    final values = <String, List<String>>{};
+    for (final kind in _brands.keys) {
+      values['${kind}_brands'] = _brands[kind]!.text
+          .split(',')
+          .map((v) => v.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' '))
+          .where((v) => v.isNotEmpty)
+          .toSet()
+          .toList();
+      values['${kind}_styles'] = _styles[kind]!.toList();
+    }
+    if (values.values.any(
+      (list) => list.length > 30 || list.any((v) => v.length > 100),
+    )) {
+      setState(
+        () => _error =
+            'Укажите до 30 брендов в списке, до 100 символов в названии.',
+      );
+      return;
+    }
+    if (values['favorite_brands']!.any(values['avoid_brands']!.contains)) {
+      setState(() => _error = 'Один и тот же бренд есть в обоих списках.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final ok = await widget.controller.updateManualPreferences(values);
+    if (!mounted) return;
+    if (ok) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _error = widget.controller.error ?? 'Не удалось сохранить выбор.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Мои бренды и стили')),
+    body: SafeArea(
+      child: ListenableBuilder(
+        listenable: widget.controller,
+        builder: (context, _) {
+          if (_epoch != widget.controller.navigationSessionEpoch) {
+            return const Center(child: Text('Аккаунт изменился'));
+          }
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              const Text(
+                'Можно указать даже бренды, которых пока нет в магазинах. Эти настройки влияют на порядок рекомендаций.',
+                style: AppTextStyles.bodyMuted,
+              ),
+              for (final kind in _brands.keys) ...[
+                const SizedBox(height: 24),
+                Text(
+                  kind == 'favorite' ? 'Показывать чаще' : 'Показывать реже',
+                  style: AppTextStyles.sectionTitle,
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _brands[kind],
+                  enabled: !_busy,
+                  maxLines: 3,
+                  minLines: 1,
+                  decoration: InputDecoration(
+                    labelText: kind == 'favorite'
+                        ? 'Любимые бренды'
+                        : 'Нежелательные бренды',
+                    helperText: 'Названия через запятую',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final style in [
+                      'casual',
+                      'smart_casual',
+                      'minimalism',
+                      'elegant',
+                      'romantic',
+                      'streetwear',
+                    ])
+                      FilterChip(
+                        label: Text(_styleLabels[style]!),
+                        selected: _styles[kind]!.contains(style),
+                        onSelected: _busy
+                            ? null
+                            : (selected) => setState(() {
+                                for (final list in _styles.values) {
+                                  list.remove(style);
+                                }
+                                if (selected) _styles[kind]!.add(style);
+                              }),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 20),
+              if (_error != null)
+                Text(_error!, style: const TextStyle(color: AppColors.error)),
+              PrimaryButton(
+                label: _busy ? 'Сохраняем…' : 'Сохранить',
+                onPressed: _busy ? null : _save,
+              ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
 }

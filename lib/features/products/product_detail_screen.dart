@@ -448,6 +448,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                                 _catalogueDiscovery
                                     ? const {'surface': 'catalogue_discovery'}
                                     : widget.eventMeta,
+                                expectedPrice: p.price,
                                 recordRecommendationEvent: !_catalogueDiscovery,
                               ),
                       ),
@@ -572,6 +573,7 @@ Future<void> _openAffiliateShop(
   AppController controller,
   String productId,
   Map<String, dynamic> eventMeta, {
+  required num expectedPrice,
   bool recordRecommendationEvent = true,
 }) async {
   try {
@@ -580,6 +582,7 @@ Future<void> _openAffiliateShop(
       productId,
       surface: eventMeta['surface'] as String? ?? 'product_detail',
       contextMeta: eventMeta,
+      expectedPrice: expectedPrice,
       recordRecommendationEvent: recordRecommendationEvent,
     )) {
       throw Exception('Не удалось открыть магазин. Попробуйте ещё раз.');

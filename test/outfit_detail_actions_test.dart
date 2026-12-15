@@ -46,6 +46,7 @@ class _OutfitActionApi extends FakeApi {
   int saveCalls = 0;
   int unsaveCalls = 0;
   int merchantCalls = 0;
+  bool priceChanged = false;
   Completer<void>? saveGate;
   Completer<void>? unsaveGate;
 
@@ -87,9 +88,18 @@ class _OutfitActionApi extends FakeApi {
   };
 
   @override
-  Future<Map<String, dynamic>> affiliateClick(String productId) async {
+  Future<Map<String, dynamic>> affiliateClick(
+    String productId, {
+    num? expectedPrice,
+  }) async {
     expect(productId, 'blouse');
     merchantCalls++;
+    expect(expectedPrice, 3000);
+    if (priceChanged) {
+      final error = _serverFailure('/affiliate/click');
+      error.response!.statusCode = 409;
+      throw error;
+    }
     throw _serverFailure('/affiliate/click');
   }
 }
@@ -313,6 +323,21 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('A changed offer stops the outfit purchase and warns the user', (
+    tester,
+  ) async {
+    final api = _OutfitActionApi()..priceChanged = true;
+    await _showDetail(tester, api);
+    await tester.tap(find.widgetWithText(PrimaryButton, 'Купить всё'));
+    await tester.pumpAndSettle();
+    expect(api.merchantCalls, 1);
+    expect(
+      find.text('Цена или наличие изменились. Обновите подборку.'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('An outfit without links shows a useful next step', (
     tester,

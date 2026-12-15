@@ -11,6 +11,27 @@ class BehaviorProfileTests(unittest.TestCase):
         rows += [(str(i), brand, 'рубашки', 'like', {}, now) for i in range(likes)]
         return rows
 
+    def test_recent_window_decays_without_reinterpreting_fit_or_price_feedback(self):
+        from datetime import timedelta
+        now = datetime.now(timezone.utc)
+        row = ('p', 'brand', 'рубашки', 'like', {}, now)
+        signals = lambda days: aggregate_behavior([row, row], as_of=now + timedelta(days=days))
+        self.assertEqual(signals(0)['recent_categories']['рубашки'], .2)
+        self.assertEqual(signals(3.5)['recent_categories']['рубашки'], .1)
+        self.assertFalse(signals(7)['recent_categories'])
+        self.assertTrue(signals(7)['brands'])
+        for reason in ('too_expensive', 'dont_like_fit'):
+            negative = (*row[:3], 'dislike', {'reason': reason}, now)
+            self.assertFalse(aggregate_behavior([negative], as_of=now)['recent_categories'])
+
+    def test_pairing_uses_only_known_traits_and_does_not_veto(self):
+        from app.services.intent_outfits import styling_adjustment
+        a = dict(color={'black'}, material={'linen'}, fit={'oversized'}, style={'casual'})
+        b = dict(color={'blue'}, material={'linen'}, silhouette={'straight'}, style={'casual'})
+        self.assertGreater(styling_adjustment(a, b), 0)
+        self.assertEqual(styling_adjustment(a, {}), 0)
+        self.assertLess(styling_adjustment(a, {'material': {'wool'}}), 0)
+
     def test_three_of_four_differs_from_three_of_a_hundred(self):
         strong = aggregate_behavior(self.rows(4))['brands']['brand']
         weak = aggregate_behavior(self.rows(100))['brands']['brand']

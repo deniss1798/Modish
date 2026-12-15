@@ -19,7 +19,7 @@ EVENT_NAMES = {
     'availability_filtered': 'availability_filtered', 'brand_affinity_updated': 'brand_affinity_updated',
     'reason_dislike': 'reason_dislike', 'parsed': 'intent_parsed',
     'feedback': 'intent_feedback', 'results_generated': 'intent_results_generated',
-    'product_viewed': 'intent_product_viewed',
+    'product_viewed': 'intent_product_viewed', 'no_replacement': 'outfit_replacement_unavailable',
 }
 LEGACY_NAMES = {'intent_refined': 'intent_updated',
     **{'intent_'+name: name for name in ('outfit_saved', 'outfit_item_replaced')}}
@@ -27,7 +27,7 @@ ALLOWED_KEYS = {'intent_id', 'outfit_id', 'product_id', 'version', 'intent_type'
     'category_count', 'has_budget', 'unresolved_count', 'action', 'reason',
     'catalog_count', 'available_count', 'size_checked', 'size_passed',
     'candidate_count_after_stock_budget', 'eligible_count', 'returned_count',
-    'invalid_returned_count', 'outfit_count', 'empty', 'parser_version'}
+    'invalid_returned_count', 'outfit_count', 'empty', 'parser_version', 'shoes_missing'}
 
 
 def emit(db, user_id, name, **metadata):
@@ -60,6 +60,9 @@ def summary(db, *, days=7):
     generated_outfits, saved_outfits, replaced_outfits = set(), set(), set()
     reason_disliked_intents, reason_disliked_products = set(), set()
     measured_versions = set()
+    replacement_attempts, successful_replacements = set(), set()
+    empty_reasons = Counter()
+    outfit_requests, complete = set(), set()
     names = set(EVENT_NAMES.values()) | set(LEGACY_NAMES)
     for user_id, raw_name, metadata in db.execute(select(MetricEvent.user_id,
             MetricEvent.name, MetricEvent.meta_json).where(
@@ -71,6 +74,14 @@ def summary(db, *, days=7):
         intent_id = metadata.get('intent_id')
         owned = intent_id in cohort and owners[intent_id] == user_id
         if owned:
+            if name in {'outfit_replacement_unavailable', 'outfit_item_replaced'}:
+                version = metadata.get('version')
+                if isinstance(version, int) and metadata.get('outfit_id') and metadata.get('action'):
+                    success = name == 'outfit_item_replaced'
+                    attempt = (intent_id, version - int(success), metadata['outfit_id'], metadata['action'])
+                    replacement_attempts.add(attempt)
+                    if success:
+                        successful_replacements.add(attempt)
             if name == 'reason_dislike':
                 reason_disliked_intents.add(intent_id)
                 if metadata.get('product_id'):
@@ -95,6 +106,14 @@ def summary(db, *, days=7):
             if version in measured_versions:
                 continue
             measured_versions.add(version)
+            if owned and metadata.get('intent_type') == 'outfit':
+                outfit_requests.add(intent_id)
+                if metadata.get('outfit_count'):
+                    complete.add(intent_id)
+            if metadata.get('empty'):
+                reason = metadata.get('reason')
+                empty_reasons[reason if reason in {'shoes_missing', 'catalog_empty', 'stock_unknown',
+                    'size_unconfirmed', 'constraints'} else 'unspecified'] += 1
             for key in ('catalog_count', 'available_count', 'size_checked', 'size_passed',
                     'returned_count', 'invalid_returned_count'):
                 total[key] += int(metadata.get(key, 0))
@@ -147,7 +166,14 @@ def summary(db, *, days=7):
         'save_rate': _ratio(len(saved_outfits & exposed_outfits), len(exposed_outfits)),
         'merchant_click_rate': _ratio(len(clicked_outfits & exposed_outfits), len(exposed_outfits)),
         'replace_item_rate': _ratio(len(replaced_outfits & exposed_outfits), len(exposed_outfits))}
+    from .learning_metrics import learning_report
     return {'days': days, 'events': dict(counts), 'intent_funnel': funnel,
+        'learning': learning_report(db, since, now),
+        'empty_reasons': dict(empty_reasons),
+        'replacement_attempts': len(replacement_attempts),
+        'replacement_success_rate': _ratio(len(successful_replacements), len(replacement_attempts)),
+        'full_outfit_rate': _ratio(len(complete), len(outfit_requests)),
+        'acceptance_rate': _ratio(len(product_actions['like'] | product_actions['save']), len(exposed_products)),
         'recommendation_funnel': recommendation, 'outfit_funnel': outfit,
         'availability_pass_rate': _ratio(total['available_count'], total['catalog_count']),
         'size_pass_rate': _ratio(total['size_passed'], total['size_checked']),

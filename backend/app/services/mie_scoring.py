@@ -77,6 +77,19 @@ def load_user_taste_feature_map(db: Session, *, user_id: str, as_of: datetime | 
       taste.behavior_snapshot = behavior
   for brand, evidence in behavior['brands'].items():
     out[('brand', brand)] = (evidence['affinity']-evidence['negative_affinity'], evidence['confidence'])
+  from .learning_metrics import learning_arm
+  if learning_arm(user_id) != 'control':
+    for category, signal in behavior.get('recent_categories', {}).items():
+      key = ('category', category)
+      pref, confidence = out.get(key, (0., 0.))
+      out[key] = (max(-1., min(1., pref + .15 * signal)), max(confidence, abs(signal) * .3))
+  from .explicit_preferences import manual_rows, related_styles
+  manual = manual_rows(db, user_id)
+  for style in related_styles(db, manual):
+    out.setdefault(('style', style), (.35, .35))
+  for setting in manual:
+    if setting.score:
+      out[(setting.category.removeprefix('manual_'), setting.key)] = (float(setting.score), 1.0)
   return out
 
 

@@ -46,3 +46,12 @@ def get_first_session_analytics(days: int = 7, db: Session = Depends(get_db), au
     raise HTTPException(status_code=403, detail="Admin token required")
   from ..services.activation_service import activation_metrics
   return activation_metrics(db, days=days)
+
+
+@router.get('/analytics/catalog-coverage')
+def get_catalog_coverage(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+  if not _admin_token_ok(authorization):
+    raise HTTPException(status_code=403, detail='Admin token required')
+  from datetime import datetime, timezone
+  from ..services.catalog.coverage import coverage_report
+  return coverage_report(db, checked_at=datetime.now(timezone.utc))

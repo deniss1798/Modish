@@ -1,0 +1,246 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import '../../app.dart';
+import '../../core/presentation/price_format.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_text_styles.dart';
+import '../../core/widgets/modish_widgets.dart';
+import '../../core/widgets/product_image.dart';
+import '../outfits/outfit_collage.dart';
+import '../outfits/outfit_detail_screen.dart';
+import '../outfits/outfit_presentation.dart';
+import '../products/product_detail_screen.dart';
+import '../shopping/shopping_task_screen.dart';
+import 'feed_screen.dart';
+
+/// Keep the swipe deck unmounted until requested. A preview is not a swipe impression.
+class StylistHome extends StatefulWidget {
+  const StylistHome({super.key, required this.controller});
+  final AppController controller;
+  @override
+  State<StylistHome> createState() => _StylistHomeState();
+}
+
+class _StylistHomeState extends State<StylistHome> {
+  bool _swiping = false;
+  AppController get c => widget.controller;
+  void _search([String? occasion]) {
+    if (occasion != null && !c.shoppingTask.busy) {
+      c.shoppingTask.clear();
+      unawaited(c.shoppingTask.submit('Образ $occasion'));
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ShoppingTaskScreen(controller: c)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_swiping) {
+      return FeedScreen(
+        controller: c,
+        onBackToHome: () => setState(() => _swiping = false),
+      );
+    }
+    final looks = c.outfits
+        .where((o) {
+          final items = o['products'];
+          return items is Map &&
+              items['shoes'] is Map &&
+              (items['one_piece'] is Map ||
+                  (items['top'] is Map && items['bottom'] is Map));
+        })
+        .take(3)
+        .toList();
+    final card = c.currentProduct;
+    return RefreshIndicator(
+      onRefresh: () async {
+        await c.refreshFeedFromUser();
+      },
+      child: ListView(
+        key: const PageStorageKey('stylist-home'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
+        children: [
+          EditorialHeading(
+            'Для вас',
+            trailing: IconButton(
+              tooltip: 'Ваш запрос',
+              onPressed: () => _search(),
+              icon: const Icon(Icons.search),
+            ),
+          ),
+          const SizedBox(height: 14),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final item in const [
+                  ('На каждый день', 'на каждый день'),
+                  ('В офис', 'в офис'),
+                  ('На вечер', 'на вечер'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ActionChip(
+                      label: Text(item.$1),
+                      onPressed: () => _search(item.$2),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (looks.isNotEmpty)
+            _hero(looks.first)
+          else if (c.isLoading)
+            const LinearProgressIndicator()
+          else
+            SoftCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Соберите образ',
+                    style: AppTextStyles.screenTitle,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    c.productFeedError ??
+                        'Готового комплекта с обувью пока нет. Выберите случай или опишите, что хочется надеть.',
+                    style: AppTextStyles.bodyMuted,
+                  ),
+                  const SizedBox(height: 12),
+                  PrimaryButton(
+                    label: 'Подобрать образ',
+                    onPressed: () => _search(),
+                  ),
+                  if (c.outfits.isNotEmpty)
+                    TextButton(
+                      onPressed: () => c.setTab(1),
+                      child: const Text('Посмотреть сочетания одежды'),
+                    ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 14),
+          SecondaryButton(
+            label: 'Перейти к свайпам',
+            onPressed: () => setState(() => _swiping = true),
+          ),
+          if (card != null) ...[
+            const SizedBox(height: 24),
+            const Text(
+              'Вещь из вашей ленты',
+              style: AppTextStyles.sectionTitle,
+            ),
+            const SizedBox(height: 10),
+            SoftCard(
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: SizedBox(
+                  width: 52,
+                  child: ProductFillImage(
+                    imageUrl: card.product.imageUrl,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                title: Text(
+                  card.product.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${card.product.shopLabel} · ${formatPriceAmount(card.product.price)} ₽',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        ProductDetailScreen(controller: c, card: card),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (looks.length > 1)
+            TextButton(
+              onPressed: () => c.setTab(1),
+              child: const Text('Все образы'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _hero(Map<String, dynamic> look) {
+    final shops = (look['products'] as Map).values
+        .whereType<Map>()
+        .map((p) => p['shop_label'])
+        .whereType<String>()
+        .where((s) => s.trim().isNotEmpty)
+        .toSet();
+    void open() => Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => OutfitDetailScreen(controller: c, outfit: look),
+      ),
+    );
+    return Material(
+      color: const Color(0xff211e1a),
+      borderRadius: BorderRadius.circular(24),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: open,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            OutfitCollage(outfit: look, maxHeight: 282),
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    outfitScenarioLabel('${look['style_direction']}'),
+                    style: AppTextStyles.screenTitle,
+                  ),
+                  if (shops.isNotEmpty)
+                    Text(shops.join(' · '), style: AppTextStyles.bodyMuted),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${formatPriceAmount(look['total_price'] as num)} ₽',
+                              style: AppTextStyles.price,
+                            ),
+                            const Text(
+                              'Без учёта доставки',
+                              style: AppTextStyles.caption,
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton.filled(
+                        tooltip: 'Открыть образ',
+                        onPressed: open,
+                        style: IconButton.styleFrom(
+                          backgroundColor: AppColors.accent,
+                          foregroundColor: AppColors.bg,
+                        ),
+                        icon: const Icon(Icons.arrow_forward_rounded),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

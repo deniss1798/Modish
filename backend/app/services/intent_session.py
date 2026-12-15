@@ -115,7 +115,29 @@ def _initialize(sessions, user_id):
         db.commit()
 
 
-def _admit(sessions, user_id, *, text, request_id):
+def _import_look(db, user, intent, source_id):
+    """Seed an editable task without mutating the saved or generated look."""
+    from ..models import Outfit
+    from .catalog.rule_filters import load_rules_by_source_id, product_passes_source_rules
+    source = db.get(Outfit, source_id)
+    if not source or source.user_id != user.id:
+        raise service.IntentError('Образ не найден.', 404)
+    spec = (IntentSpec.model_validate(source.intent_constraints_json) if source.intent_constraints_json
+            else IntentSpec(intent_type='outfit', occasion=source.style_direction or 'daily'))
+    fit = db.scalar(select(FitProfile).where(FitProfile.user_id == user.id))
+    products = {slot: db.get(Product, pid) for slot, pid in source.items_json.items()}
+    rules = load_rules_by_source_id(db)
+    if (any(p is None or not product_passes_source_rules(p, rules) for p in products.values())
+            or outfit_problem(products, fit, spec)):
+        raise service.IntentError('Цена или наличие изменились. Обновите подборку.', 409)
+    intent.constraints_json = spec.model_dump()
+    intent.context_json = {'source_outfit_id': source_id}
+    row = serialize_outfit(products, fit, spec, intent_id=intent.id, version=1)
+    service.remember_results(db, user, intent, spec, fit, [], [row], {})
+    db.flush()
+
+
+def _admit(sessions, user_id, *, text, request_id, saved_product_id=None, source_outfit_id=None):
     with sessions() as db:
         if db.get_bind().dialect.name == 'postgresql':
             db.execute(sql_text("SET LOCAL lock_timeout = '750ms'"))
@@ -125,7 +147,15 @@ def _admit(sessions, user_id, *, text, request_id):
                 ShoppingIntent.request_id == request_id).with_for_update().execution_options(populate_existing=True))
             if intent is None:
                 intent = service.create_intent(db, user, text=text, request_id=request_id, now=_now())
-            elif intent.free_text != text.strip():
+                if source_outfit_id:
+                    if saved_product_id:
+                        raise service.IntentError('Выберите только одну основу образа.')
+                    _import_look(db, user, intent, source_outfit_id)
+                if saved_product_id:
+                    service.anchor_saved_product(db, user, intent, saved_product_id)
+            elif (intent.free_text != text.strip()
+                  or (intent.context_json or {}).get('saved_product_id') != saved_product_id
+                  or (intent.context_json or {}).get('source_outfit_id') != source_outfit_id):
                 raise service.IntentError('Ключ запроса уже использован', 409)
             _active(intent)
             context = intent.context_json or {}
@@ -266,15 +296,24 @@ def _replay(sessions, user_id, intent_id):
             raise RecommendationOwnerMissing()
         require_warm_feed(db, user)
         intent = service.get_intent(db, user, intent_id)
+        original = (intent.context_json or {}).get('original_result')
+        if original and intent.version > 1:
+            # Detached value only. A replay must not roll the current task back.
+            from types import SimpleNamespace
+            intent = SimpleNamespace(id=intent.id, version=1, free_text=intent.free_text,
+                expires_at=intent.expires_at, constraints_json=original['constraints'],
+                context_json=original['context'])
         return service.issued_intent_response(db, user, intent)
 
 
-def build_intent_response(bind, user_id, *, text, request_id):
+def build_intent_response(bind, user_id, *, text, request_id, saved_product_id=None, source_outfit_id=None):
     sessions = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)
     claim, completed = None, False
     try:
         _initialize(sessions, user_id)
-        admission = _admit(sessions, user_id, text=text, request_id=request_id)
+        admission = _admit(sessions, user_id, text=text, request_id=request_id,
+                           **({'saved_product_id': saved_product_id} if saved_product_id else {}),
+                           **({'source_outfit_id': source_outfit_id} if source_outfit_id else {}))
         claim = admission.claim
         if admission.response is not None:
             return admission.response

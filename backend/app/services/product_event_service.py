@@ -3,17 +3,20 @@
 The user row lock serializes taste/state writes across workers. With commit=False,
 the caller owns the transaction (including rollback); no events are committed here.
 """
+from dataclasses import asdict
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 import logging
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..models import RecommendationEventV2, User, UserProductState
+from ..models import MetricEvent, RecommendationEventV2, User, UserProductState
 from ..money import json_rubles
 from ..schemas.product_event import EventRequest
 from .profile_repository import ensure_taste_profile
@@ -28,21 +31,41 @@ from .recommendation_revision import accept_personal_change, owner_mutation
 logger = logging.getLogger(__name__)
 
 
+def _delivery_identity(user_id, payload):
+  """Scope one logical client action to its owner. Never retain the raw key."""
+  if not payload.client_event_id:
+    return str(uuid4()), None
+  event_id = str(uuid5(NAMESPACE_URL, f'modish:feedback:v1:{user_id}:{payload.client_event_id}'))
+  body = payload.model_dump(exclude={'client_event_id'})
+  body['meta'] = body['meta'] or {}
+  digest = sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+  return event_id, digest
+
+
+def _unchanged(db, user_id, event_type):
+  total = db.scalar(select(func.count()).select_from(RecommendationEventV2).where(
+    RecommendationEventV2.user_id == user_id, RecommendationEventV2.event_type != "undone"))
+  return {'status': 'ok', 'event_type': event_type, 'weight': 0.0, 'total_events': int(total or 0),
+          'milestone_reached': False, 'outfits_generated': 0, 'idempotent': True}
+
+
 def record_product_event(db: Session, user: User, payload: EventRequest, *, commit: bool = True,
-                         occurred_at: datetime | None = None) -> dict[str, Any]:
+                         occurred_at: datetime | None = None, taste_only: bool = False) -> dict[str, Any]:
   # Refresh cached owner rows BEFORE reading legacy taste/state. A late revision
   # bump alone cannot repair a signal overwritten after waiting for the lock.
   with owner_mutation(db, user.id):
-    result = _apply_product_event(db, user, payload, occurred_at=occurred_at)
+    result = _apply_product_event(db, user, payload, occurred_at=occurred_at, taste_only=taste_only)
   if result.get('idempotent'):
+    if commit and payload.client_event_id:
+      db.commit()  # A keyed save that changed nothing still has a durable receipt.
     return result
   if not commit:
-    return {'status': result['status'], 'event_type': result['event_type']}
+    return result if 'undo_id' in result else {'status': result['status'], 'event_type': result['event_type']}
   db.commit()
   total, milestone, generated = None, False, 0
   try:
     total = db.scalar(select(func.count()).select_from(RecommendationEventV2).where(
-      RecommendationEventV2.user_id == user.id)) or 0
+      RecommendationEventV2.user_id == user.id, RecommendationEventV2.event_type != "undone")) or 0
     from ..models import ActivationSession
     milestone = total in (20, 30) and db.get(ActivationSession, user.id) is None
     if milestone:
@@ -62,9 +85,17 @@ def record_product_event(db: Session, user: User, payload: EventRequest, *, comm
     'outfits_generated': generated}
 
 
-def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occurred_at=None) -> dict[str, Any]:
+def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occurred_at=None, taste_only=False) -> dict[str, Any]:
   """Commit-free application; caller holds and refreshes the owner first."""
   from ..models import Product
+
+  event_id, digest = _delivery_identity(user.id, payload)
+  if digest:
+    previous = db.get(RecommendationEventV2, event_id) or db.get(MetricEvent, event_id)
+    if previous is not None:
+      if previous.user_id != user.id or previous.meta_json.get('_delivery_digest') != digest:
+        raise HTTPException(status_code=409, detail='Этот идентификатор уже использован для другой реакции.')
+      return _unchanged(db, user.id, normalize_event_type(payload.event_type.strip().lower()))
 
   if payload.product_id and db.get(Product, payload.product_id) is None:
     raise HTTPException(status_code=404, detail="Товар не найден")
@@ -82,6 +113,17 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
       meta.setdefault(key, value)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
+  from .learning_metrics import learning_arm
+  meta.pop('learning_arm', None)
+  if meta.get('surface') == 'feed':
+    meta['learning_arm'] = learning_arm(user.id)
+  meta.pop('_view_signals', None)
+  meta.pop('taste_only', None)
+  if taste_only:
+    meta['taste_only'] = True
+  meta.pop('_delivery_digest', None)
+  if digest:
+    meta['_delivery_digest'] = digest
   event_outfit_id = payload.outfit_id
   task_intent = None
   if meta.get('surface') == 'shopping_intent':
@@ -134,23 +176,15 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
       .limit(1)
     ).scalar_one_or_none()
     if last == canonical_event_type:
-      return {
-        "status": "ok",
-        "event_type": canonical_event_type,
-        "weight": 0.0,
-        "total_events": int(
-          db.execute(
-            select(func.count())
-            .select_from(RecommendationEventV2)
-            .where(RecommendationEventV2.user_id == user.id)
-          ).scalar_one()
-          or 0
-        ),
-        "milestone_reached": False,
-        "outfits_generated": 0,
-        "idempotent": True,
-      }
+      if digest:
+        # Remember a redundant save even after a later unsave, without adding
+        # an interaction to ranking, exposure counters or milestone totals.
+        db.add(MetricEvent(id=event_id, user_id=user.id, name='feedback_no_change',
+                           meta_json={'_delivery_digest': digest}))
+        db.flush()
+      return _unchanged(db, user.id, canonical_event_type)
 
+  undo_checkpoint = None
   if payload.product_id:
     now = occurred_at or datetime.now(timezone.utc)
     st = db.execute(
@@ -159,6 +193,11 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
         UserProductState.product_id == payload.product_id,
       )
     ).scalar_one_or_none()
+    if (canonical_event_type in {'like', 'save', 'dislike', 'skip'} and
+        (taste_only or (digest and meta.get('surface') == 'feed'))):
+      from .reaction_undo import checkpoint
+      undo_checkpoint = checkpoint(db, user, event_id, payload.product_id, st,
+                                   ensure_taste_profile(db, user.id), onboarding=taste_only)
     if st is None:
       st = UserProductState(
         id=str(uuid4()),
@@ -186,7 +225,7 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
       flag_modified(st, 'updated_at')
 
   ev = RecommendationEventV2(
-    id=str(uuid4()),
+    id=event_id,
     user_id=user.id,
     product_id=payload.product_id,
     outfit_id=event_outfit_id,
@@ -211,7 +250,9 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
   if payload.product_id:
     p = db.execute(select(Product).where(Product.id == payload.product_id)).scalar_one_or_none()
     if p and not (canonical_event_type == 'view' and meta.get('surface') == 'shopping_intent'):
-      changes = reduce_legacy_taste(tp, legacy_product_facts(p),
+      facts = legacy_product_facts(p)
+      view_signals = [] if canonical_event_type == 'view' and meta.get('surface') == 'feed' else None
+      changes = reduce_legacy_taste(tp, facts,
         event_type=canonical_event_type, meta=meta, weight=weight)
       for field, value in changes.items():
         setattr(tp, field, value)
@@ -222,8 +263,10 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
         product=p,
         event_type=canonical_event_type,
         meta=meta,
-        occurred_at=now,
+        occurred_at=now, undo_checkpoint=undo_checkpoint, view_signals=view_signals,
       )
+      if view_signals is not None:
+        ev.meta_json = {**meta, '_view_signals': {'facts': asdict(facts), 'features': view_signals}}
 
   from .activation_service import record_exposure_event
   if meta.get("surface") != "style_swipe" and payload.product_id:
@@ -231,4 +274,5 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
         surface=meta.get('surface'), occurred_at=ev.created_at)
   db.flush()
   accept_personal_change(db, user.id)
-  return {'status': 'ok', 'event_type': canonical_event_type, 'weight': weight}
+  return {'status': 'ok', 'event_type': canonical_event_type, 'weight': weight,
+          **({'undo_id': event_id} if undo_checkpoint is not None else {})}

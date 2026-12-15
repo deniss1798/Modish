@@ -24,6 +24,8 @@ class IntentSpec(BaseModel):
 
 
 class IntentCreateRequest(BaseModel):
+    source_outfit_id: str | None = Field(default=None, min_length=1, max_length=36)
+    saved_product_id: str | None = Field(default=None, min_length=1, max_length=36)
     model_config = ConfigDict(extra='forbid')
     text: str = Field(min_length=2, max_length=500)
     request_id: str = Field(min_length=16, max_length=64, pattern=r'^[a-zA-Z0-9_-]+$')

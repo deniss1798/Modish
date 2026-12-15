@@ -23,6 +23,7 @@ import 'features/profile/edit_profile_screen.dart';
 import 'features/shopping/shopping_task_controller.dart';
 import 'features/recommendations/detail_screen.dart';
 import 'features/recommendations/feed_screen.dart';
+import 'features/recommendations/stylist_home.dart';
 import 'features/recommendations/feed_query.dart';
 import 'features/recommendations/models.dart';
 import 'features/recommendations/saved_screen.dart';
@@ -259,6 +260,10 @@ class AppController extends ChangeNotifier {
     if (_historyRows.length > 2000) {
       _historyRows.removeRange(0, _historyRows.length - 2000);
     }
+    _persistFeedHistory();
+  }
+
+  void _persistFeedHistory() {
     final account = email.toLowerCase().trim();
     final snapshot = List<Map<String, dynamic>>.from(_historyRows);
     _historyWrite = _historyWrite.then(
@@ -277,6 +282,9 @@ class AppController extends ChangeNotifier {
   bool get supportsShoppingContext =>
       (activationStatus['recommendation_features'] as List? ?? const [])
           .contains('context_v1');
+  bool get supportsStylist =>
+      (activationStatus['recommendation_features'] as List? ?? const [])
+          .contains('stylist_v2');
   bool get supportsShoppingIntent =>
       (activationStatus['recommendation_features'] as List? ?? const [])
           .contains('shopping_intent_v1');
@@ -619,6 +627,50 @@ class AppController extends ChangeNotifier {
     _goOnboardingV2Sub(0);
   }
 
+  String? _onboardingUndoId;
+  (String, prod.FeedCard)? _feedUndo;
+  bool get canUndoStyle => _onboardingUndoId != null;
+  bool get canUndoFeed => _feedUndo != null && _pendingProductActions.isEmpty;
+
+  Future<void> undoSwipe({bool onboarding = false}) async {
+    final last = _feedUndo;
+    final id = onboarding ? _onboardingUndoId : last?.$1;
+    if (id == null || isLoading || _pendingProductActions.isNotEmpty) return;
+    final generation = _sessionGeneration;
+    await _run(() async {
+      await api.undoSwipe(id);
+      if (!_isCurrentSession(generation)) return;
+      _invalidateSecondaryReads();
+      if (onboarding) {
+        _onboardingUndoId = null;
+        await _loadStyleSwipe();
+        return;
+      }
+      if (_feedUndo != last || last == null) return;
+      _feedUndo = null;
+      final card = last.$2;
+      final pid = card.product.id;
+      _dismissedProductIds.remove(pid);
+      _dismissedProductKeys.removeAll({
+        ...card.product.identityKeys,
+        'id:$pid',
+      });
+      _historyRows.removeWhere((row) => row['id'] == pid);
+      for (final row in _historyRows) {
+        _dismissedProductKeys.addAll(
+          (row['keys'] as List? ?? []).whereType<String>(),
+        );
+      }
+      _persistFeedHistory();
+      productFeed = mergeFeedCards([
+        card,
+        ...productFeed,
+      ], dismissedKeys: _dismissedProductKeys);
+      if (_feedReactions > 0) _feedReactions--;
+      await refreshSavedItems();
+    });
+  }
+
   Future<void> rateStyleSwipe(String reaction) async {
     if (isLoading || styleSwipeCards.isEmpty) return;
     final id = styleSwipeCards.first.id;
@@ -626,6 +678,7 @@ class AppController extends ChangeNotifier {
     await _run(() async {
       final result = await api.styleSwipeFeedback(id, reaction);
       if (!_isCurrentSession(generation)) return;
+      _onboardingUndoId = result['undo_id'] as String?;
       styleSwipeRated = (result['rated'] as num?)?.toInt() ?? styleSwipeRated;
       styleSwipeCanContinue = result['can_continue'] == true;
       styleSwipeCards.removeWhere((p) => p.id == id);
@@ -864,6 +917,7 @@ class AppController extends ChangeNotifier {
     List<String> colors = const [],
     List<String> categories = const [],
   }) async {
+    _feedUndo = null;
     _feedQuery = FeedQuery(
       scenario: supportsShoppingContext ? scenario : 'daily',
       minPrice: minPrice,
@@ -1358,6 +1412,8 @@ class AppController extends ChangeNotifier {
     _historyRows.clear();
     _feedQuery = FeedQuery();
     _pendingProductActions.clear();
+    _onboardingUndoId = null;
+    _feedUndo = null;
     _activationCompleted = false;
     activationStatus = {};
     _catalogAvailability = CatalogAvailability.unknown;
@@ -1465,6 +1521,8 @@ class AppController extends ChangeNotifier {
     };
     if (_pendingProductActions.contains(productId)) return;
     _pendingProductActions.add(productId);
+    final swiped = currentProduct;
+    if (advances) _feedUndo = null;
     if (advances) {
       final keys = <String>{'id:$productId'};
       for (final card in productFeed) {
@@ -1488,6 +1546,12 @@ class AppController extends ChangeNotifier {
         );
         if (!_isCurrentSession(generation)) return;
         _acceptedProductReaction(eventType, res);
+        if (advances &&
+            swiped != null &&
+            swiped.product.id == productId &&
+            res['undo_id'] is String) {
+          _feedUndo = (res['undo_id'] as String, swiped);
+        }
         if (eventType == 'save' && res['idempotent'] == true) {
           _invalidateSecondaryReads();
         }
@@ -1507,6 +1571,7 @@ class AppController extends ChangeNotifier {
     } finally {
       if (_isCurrentSession(generation)) {
         _pendingProductActions.remove(productId);
+        if (_feedUndo != null) notifyListeners();
       }
     }
   }
@@ -1539,6 +1604,8 @@ class AppController extends ChangeNotifier {
       );
       if (!_isCurrentSession(generation)) return;
       fitProfile = profile;
+      _feedUndo = null;
+      outfits = [];
       _invalidateSecondaryReads();
       styleTarget = genderTarget;
       _clearRelated();
@@ -1550,6 +1617,44 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> finishFitConfirmation() => _routeAfterAuth(resetAccount: false);
+
+  Future<bool> updateManualPreferences(Map<String, List<String>> values) async {
+    final generation = _sessionGeneration;
+    var accepted = false;
+    await _run(() async {
+      final settings = await api.setManualPreferences(values);
+      if (!_isCurrentSession(generation)) return;
+      accepted = true;
+      tasteProfile = {...tasteProfile, 'manual_preferences': settings};
+      _invalidateSecondaryReads();
+      _feedUndo = null;
+      _clearRelated();
+      shoppingTask.clear();
+      _feedRequestGeneration++;
+      productFeed = [];
+      await refreshRemoteData();
+    });
+    return accepted && _isCurrentSession(generation);
+  }
+
+  Future<bool> rateLook(String id, int value) async {
+    final generation = _sessionGeneration;
+    var accepted = false;
+    await _run(() async {
+      await api.rateLook(id, value);
+      if (!_isCurrentSession(generation)) return;
+      accepted = true;
+      _invalidateSecondaryReads();
+      _feedUndo = null;
+      List<Map<String, dynamic>> updated(List<Map<String, dynamic>> rows) => [
+        for (final row in rows)
+          if (row['id'] == id) {...row, 'reaction': value} else row,
+      ];
+      outfits = updated(outfits);
+      savedOutfits = updated(savedOutfits);
+    });
+    return accepted && _isCurrentSession(generation);
+  }
 
   Future<void> updateTasteProfile({
     required int priceMin,
@@ -1799,7 +1904,13 @@ class HomeScreen extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final pages = [
-          FeedScreen(controller: controller),
+          if (controller.supportsStylist)
+            StylistHome(
+              key: ValueKey(controller.navigationSessionEpoch),
+              controller: controller,
+            )
+          else
+            FeedScreen(controller: controller),
           OutfitsScreen(controller: controller),
           SavedScreen(controller: controller),
           ProfileScreen(controller: controller),

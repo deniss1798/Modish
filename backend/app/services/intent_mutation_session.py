@@ -122,7 +122,7 @@ def _initialize(sessions, user_id):
                 raise service.IntentError('Профиль уже изменился. Откройте текущий профиль.', 409)
 
 
-def _replace_plan(db, intent, fit, *, outfit_id, slot):
+def _replace_plan(db, intent, fit, *, outfit_id, slot, pin=False):
     context = intent.context_json or {}
     spec = IntentSpec.model_validate(intent.constraints_json)
     selected = next((row for row in context.get('outfits', []) if row['id'] == outfit_id), None)
@@ -133,12 +133,14 @@ def _replace_plan(db, intent, fit, *, outfit_id, slot):
         raise service.IntentError('Цена или наличие изменились. Обновите подборку.')
     if slot not in products:
         raise service.IntentError('В этом образе нет выбранной части')
-    locked = {key: product.id for key, product in products.items() if key != slot}
-    excluded = list(dict.fromkeys([
-        *(context.get('replacement', {}).get('excluded_ids', []))[-30:], products[slot].id]))
+    locked = {key: product.id for key, product in products.items() if (key == slot) == pin}
+    excluded = list(dict.fromkeys([*(context.get('replacement', {}).get('excluded_ids', [])),
+        *(product.id for key, product in products.items() if key not in locked)]))
+    if len(excluded) > 200:
+        raise service.IntentError('Начните новый запрос, чтобы продолжить подбор')
     proposed = {**context, 'replacement': {'locked': locked, 'excluded_ids': excluded}}
     return MutationPlan(intent.id, intent.version, _json(intent.constraints_json), _json(context),
-        _json(spec.model_dump()), _json(proposed), 'replace', outfit_id, slot,
+        _json(spec.model_dump()), _json(proposed), 'pin' if pin else 'replace', outfit_id, slot,
         tuple(sorted(selected['items'].items())), tuple(sorted(locked.items())),
         tuple(_evidence(product) for product in products.values()))
 
@@ -154,11 +156,12 @@ def _feedback_plan(db, intent, fit, request, *, as_of):
         raise service.IntentError('Вещь уже недоступна. Обновите результат.', 409)
     feedback = FeedbackPlan(product.id, request.reason, as_of)
     spec = IntentSpec.model_validate(intent.constraints_json)
+    plan = None
     if request.reason == 'too_expensive':
         plan = prepare_plan(db, intent, fit, MutationRequest('refine', request.expected_version,
             text='Слишком дорого', reference_product_id=product.id if spec.intent_type == 'single_item' else None))
         dependencies = {row.product_id: row for row in (*plan.dependencies, _evidence(product))}
-        return replace(plan, feedback=feedback, dependencies=tuple(dependencies.values()))
+        context = json.loads(plan.context)
     excluded = list(dict.fromkeys([*context.get('excluded_product_ids', []), product.id]))
     if len(excluded) > 200:
         raise service.IntentError('Начните новый запрос, чтобы продолжить подбор')
@@ -166,6 +169,8 @@ def _feedback_plan(db, intent, fit, request, *, as_of):
     locked = {slot: product_id for slot, product_id in replacement.get('locked', {}).items()
         if product_id != product.id}
     proposed = {**context, 'excluded_product_ids': excluded, 'replacement': {**replacement, 'locked': locked}}
+    if plan is not None:
+        return replace(plan, context=_json(proposed), feedback=feedback, dependencies=tuple(dependencies.values()))
     return MutationPlan(intent.id, intent.version, _json(intent.constraints_json), _json(context),
         _json(spec.model_dump()), _json(proposed), 'feedback', dependencies=(_evidence(product),), feedback=feedback)
 
@@ -174,8 +179,22 @@ def prepare_plan(db, intent, fit, request, *, as_of=None):
     """Read references and derive an immutable prospective edit; never write."""
     if request.operation == 'feedback':
         return _feedback_plan(db, intent, fit, request, as_of=as_of or _now())
-    if request.operation == 'replace':
-        return _replace_plan(db, intent, fit, outfit_id=request.outfit_id, slot=request.slot)
+    if request.operation in {'replace', 'pin'}:
+        return _replace_plan(db, intent, fit, outfit_id=request.outfit_id, slot=request.slot,
+                             pin=request.operation == 'pin')
+    if request.operation == 'alternatives':
+        context = intent.context_json or {}
+        spec = IntentSpec.model_validate(intent.constraints_json)
+        locked = (context.get('replacement') or {}).get('locked', {})
+        excluded = set(context.get('excluded_product_ids', []))
+        excluded.update(context.get('product_ids', []))
+        excluded.update(pid for outfit in context.get('outfits', []) for pid in outfit['items'].values()
+                        if pid not in locked.values())
+        if len(excluded) > 200 or spec.unresolved:
+            raise service.IntentError('Начните новый запрос, чтобы продолжить подбор')
+        proposed = {**context, 'excluded_product_ids': sorted(excluded)}
+        return MutationPlan(intent.id, intent.version, _json(intent.constraints_json), _json(context),
+                            _json(spec.model_dump()), _json(proposed), 'alternatives')
     if request.operation != 'refine':
         raise ValueError('Unknown Intent mutation operation')
     slot = replacement_slot(request.text)
@@ -275,12 +294,14 @@ def _rank(db, user, plan, spec, excluded_ids, stats, evidence):
             rows = ([] if any(product is None for product in locked.values()) else
                 build_intent_outfits(db, user, spec, intent_id=plan.intent_id, version=plan.base_version + 1,
                     locked=locked, excluded_ids=excluded_ids, stats=stats))
-            if plan.action == 'replace' and not rows:
+            if plan.action in {'replace', 'pin'} and not rows:
                 raise service.IntentError(NO_REPLACEMENT_MESSAGE)
             for row in rows:
                 outfits.append(tuple(sorted(row['items'].items())))
                 for product_id in row['items'].values():
                     evidence[product_id] = _evidence(db.get(Product, product_id))
+    if plan.action == 'alternatives' and not products and not outfits:
+        raise service.IntentError('Других вариантов пока нет. Текущая подборка сохранена.')
     return products, outfits
 
 
@@ -355,7 +376,7 @@ def _publish(sessions, user_id, proposal):
                 service.emit(db, user_id, 'refined', intent_id=intent.id, version=intent.version,
                     action='text', unresolved_count=len(spec.unresolved))
             else:
-                service.emit(db, user_id, 'updated', intent_id=intent.id, version=intent.version, action='feedback')
+                service.emit(db, user_id, 'updated', intent_id=intent.id, version=intent.version, action=plan.action)
             service.remember_results(db, mutation.owner, intent, spec, fit, products, outfits, dict(proposal.stats))
             response = service.response_payload(intent, spec, fit, products, outfits)
         db.commit()

@@ -16,7 +16,8 @@ import '../products/models.dart' as prod;
 import '../products/product_detail_screen.dart';
 
 class FeedScreen extends StatefulWidget {
-  const FeedScreen({super.key, required this.controller});
+  const FeedScreen({super.key, required this.controller, this.onBackToHome});
+  final VoidCallback? onBackToHome;
   final AppController controller;
 
   @override
@@ -93,7 +94,29 @@ class _FeedScreenState extends State<FeedScreen> {
           padding: EdgeInsets.fromLTRB(20, compact ? 8 : 16, 12, 8),
           child: Row(
             children: [
-              const Expanded(child: EditorialHeading('Лента')),
+              if (widget.onBackToHome != null)
+                IconButton(
+                  onPressed: widget.onBackToHome,
+                  tooltip: 'К подборке',
+                  icon: const Icon(Icons.arrow_back),
+                ),
+              if (controller.canUndoFeed)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: IconButton(
+                      tooltip: 'Отменить свайп',
+                      onPressed: controller.isLoading
+                          ? null
+                          : () => controller.undoSwipe(),
+                      icon: const Icon(Icons.undo_rounded),
+                    ),
+                  ),
+                )
+              else if (widget.onBackToHome == null)
+                const Expanded(child: EditorialHeading('Лента'))
+              else
+                const Spacer(),
               if ((compact || card != null) &&
                   controller.supportsShoppingIntent)
                 IconButton(

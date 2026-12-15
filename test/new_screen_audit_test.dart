@@ -463,7 +463,10 @@ List<_Case> _cases() => [
     acceptCatalogue: true,
     keyboard: true,
     interact: (t) async {
-      await t.tap(find.byKey(const ValueKey('catalogue-query')));
+      final field = find.byKey(const ValueKey('catalogue-query'));
+      await t.ensureVisible(field);
+      await t.pump(const Duration(milliseconds: 300));
+      await t.tap(field);
       await t.enterText(
         find.byKey(const ValueKey('catalogue-query')),
         'лоферы',

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'package:dio/dio.dart';
+import '../shopping/shopping_task_screen.dart';
 import 'package:flutter/material.dart';
 import '../../core/network/merchant_link.dart';
 import '../../app.dart';
@@ -30,6 +33,32 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
   Map<String, dynamic> get outfit => widget.outfit;
   late bool _saved;
   bool _saving = false;
+  int? _reaction;
+  bool _rating = false;
+  Future<void> _rate(int value) async {
+    final current = _reaction ?? outfit['reaction'] ?? 0;
+    final next = current == value ? 0 : value;
+    final session = controller.navigationSessionEpoch;
+    final id = outfit['id'];
+    setState(() => _rating = true);
+    final ok = await controller.rateLook('$id', next);
+    if (!mounted ||
+        controller.navigationSessionEpoch != session ||
+        id != outfit['id']) {
+      return;
+    }
+    setState(() {
+      _rating = false;
+      if (ok) _reaction = next;
+    });
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(controller.error ?? 'Не удалось сохранить оценку.'),
+        ),
+      );
+    }
+  }
 
   @override
   void initState() {
@@ -40,6 +69,10 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
   @override
   void didUpdateWidget(covariant OutfitDetailScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.outfit['id'] != outfit['id']) {
+      _rating = false;
+      _reaction = null;
+    }
     if (oldWidget.outfit != outfit) _saved = outfit['is_saved'] == true;
   }
 
@@ -209,7 +242,7 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '${m['brand'] ?? ''} · ${formatPriceAmount((m['price'] as num?) ?? 0)} ₽',
+                                  '${m['shop_label'] ?? m['brand'] ?? ''} · ${formatPriceAmount((m['price'] as num?) ?? 0)} ₽',
                                   style: AppTextStyles.bodyMuted,
                                 ),
                               ],
@@ -226,6 +259,7 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
                 );
               }),
               Text('Итого: $total ₽', style: AppTextStyles.price),
+              const Text('Без учёта доставки', style: AppTextStyles.caption),
               const SizedBox(height: 16),
               PrimaryButton(
                 label: 'Купить всё',
@@ -239,6 +273,53 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
                     ? null
                     : () => _toggleSaved(context),
               ),
+              if (controller.supportsStylist && pmap['shoes'] is Map) ...[
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: controller.isLoading
+                      ? null
+                      : () {
+                          final task = controller.shoppingTask;
+                          task.clear();
+                          unawaited(
+                            task.submit(
+                              'Образ ${outfitScenarioLabel(scenario).toLowerCase()}',
+                              sourceOutfitId: '${outfit['id']}',
+                            ),
+                          );
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  ShoppingTaskScreen(controller: controller),
+                            ),
+                          );
+                        },
+                  icon: const Icon(Icons.swap_horiz_rounded),
+                  label: const Text('Заменить вещи в образе'),
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  'Как вам сочетание?',
+                  style: AppTextStyles.sectionTitle,
+                ),
+                const Text(
+                  'Оценка относится ко всему образу. Повторное нажатие отменит её.',
+                  style: AppTextStyles.caption,
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final value in [1, -1])
+                      ChoiceChip(
+                        selected: (_reaction ?? outfit['reaction']) == value,
+                        label: Text(value > 0 ? 'Нравится' : 'Не моё'),
+                        onSelected: _rating || controller.isLoading
+                            ? null
+                            : (_) => _rate(value),
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -251,7 +332,10 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
         ? Map<String, dynamic>.from(outfit['products'] as Map)
         : <String, dynamic>{};
     var opened = 0;
+    var changed = false;
+    final session = controller.api.sessionEpoch;
     for (final slot in _slots) {
+      if (!context.mounted || controller.api.sessionEpoch != session) return;
       final p = pmap[slot.$1];
       if (p is! Map) continue;
       final id = (p['id'] ?? '').toString();
@@ -261,16 +345,26 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
           controller.api,
           id,
           surface: 'outfit_detail',
+          expectedPrice: p['price'] is num ? p['price'] as num : null,
         )) {
           opened++;
         }
-      } catch (_) {}
+      } on DioException catch (error) {
+        if ({404, 409}.contains(error.response?.statusCode)) {
+          changed = true;
+          break;
+        }
+      } catch (_) {
+        // Preserve the existing generic message for launch failures.
+      }
     }
-    if (context.mounted) {
+    if (context.mounted && controller.api.sessionEpoch == session) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            opened > 0
+            changed
+                ? 'Цена или наличие изменились. Обновите подборку.'
+                : opened > 0
                 ? 'Открыто ссылок: $opened'
                 : 'Не удалось открыть магазины. Попробуйте ещё раз или откройте вещи по отдельности.',
           ),

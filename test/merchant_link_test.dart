@@ -11,7 +11,10 @@ class MerchantApi extends FakeApi {
   final confirmations = <Map<String, dynamic>>[];
 
   @override
-  Future<Map<String, dynamic>> affiliateClick(String productId) async {
+  Future<Map<String, dynamic>> affiliateClick(
+    String productId, {
+    num? expectedPrice,
+  }) async {
     affiliateRequests++;
     return {'url': url, 'click_id': 'click-1'};
   }

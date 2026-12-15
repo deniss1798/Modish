@@ -56,6 +56,16 @@ def recommendations_events(
   return record_product_event(db, user, payload)
 
 
+@router.post("/recommendations/events/{event_id}/undo")
+def undo_event(event_id: str, db: Session = Depends(get_db),
+               credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+  from ..services.reaction_undo import undo_swipe
+  user = user_from_token(credentials, db)
+  result = undo_swipe(db, user.id, event_id)
+  db.commit()
+  return result
+
+
 @router.post("/recommendations/generate")
 def recommendations_generate(
   payload: GenerateRequest,

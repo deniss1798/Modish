@@ -51,6 +51,13 @@ class ActiveMIERankingTests(unittest.TestCase):
         self.db.add(product); self.db.flush()
         return product
 
+    def test_nearby_alternative_breaks_merchant_streak_without_dropping_stock(self):
+        from app.services.activation_service import diverse_products
+        products = [self.add(f'p-{index}', source='a' if index < 5 else 'b') for index in range(6)]
+        rows = diverse_products(products, 6, allow_category_fallback=True)
+        self.assertEqual([p.source for p in rows[:3]], ['a', 'a', 'b'])
+        self.assertEqual(set(rows), set(products))
+
     def test_first_feed_reports_real_five_factor_breakdown_and_does_not_record_delivery_as_exposure(self):
         self.fit.interest_categories = ['брюки']; self.db.flush()
         for index in range(25):

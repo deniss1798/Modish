@@ -65,6 +65,8 @@ def constraint_problem(product, spec, facts):
 
 
 def intent_commerce_problem(product, fit, spec):
+    if product.currency not in {'RUB', 'RUR'}:
+        return 'unsupported_currency'
     maximum = min(fit.budget_max, spec.budget_max or fit.budget_max) if fit and fit.budget_max else None
     decision = evaluate_eligibility(product, fit, budget_max=maximum)
     if not decision.eligible:

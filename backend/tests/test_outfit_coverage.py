@@ -70,6 +70,12 @@ class OutfitCoverageTests(unittest.TestCase):
             app.include_router(onboarding_router)
             app.include_router(outfits_router)
             app.include_router(intents_router)
+            from app.api.affiliate import router as affiliate_router
+            from app.api.taste_profile import router as taste_router
+            app.include_router(affiliate_router)
+            app.include_router(taste_router)
+            from app.api.profile import router as profile_router
+            app.include_router(profile_router)
 
             def database():
                 with self.sessions() as db:
@@ -246,6 +252,70 @@ class OutfitCoverageTests(unittest.TestCase):
                 self.assertIsNotNone(activation.completed_at)
                 self.assertEqual(len(activation.swipes_json), 15)
 
+    def test_journey_through_replacement_save_and_merchant_link(self):
+        with self.catalogue(PROFILES[2]):
+            self.warmup()
+            _, generated, intent = self.results()
+            url = f"/outfits/{generated[0]['id']}/reaction"
+            for value in (1, 1, -1, 0):
+                self.assertEqual(self.request('POST', url, json={'value': value})['reaction'], value)
+            source = generated[0]
+            options = dict(text='Образ на каждый день', request_id='edit-current-look-01', source_outfit_id=source['id'])
+            editable = self.request('POST', '/shopping-intents', json=options)
+            self.assertEqual(editable['outfits'][0]['items'], source['items'])
+            self.assertEqual(self.request('POST', '/shopping-intents', json=options), editable)
+            previous = intent['outfits'][0]
+            base = f"/shopping-intents/{intent['id']}/outfits"
+            updated = self.request('POST', f"{base}/{previous['id']}/replace",
+                json={'slot': 'shoes', 'expected_version': intent['version']})
+            outfit = updated['outfits'][0]
+            shoe = outfit['products']['shoes']
+            self.assertNotEqual(shoe['id'], previous['items']['shoes'])
+            saved = self.request('POST', f"{base}/{outfit['id']}/save", json={'expected_version': updated['version']})
+            self.assertTrue(saved['outfit_id'])
+            link = self.request('POST', f"/affiliate/click/{shoe['id']}", params={'expected_price': shoe['price']})
+            self.assertIn(shoe['id'], link['url'])
+
+    def test_unavailable_saved_shoe_has_only_verified_alternatives(self):
+        from app.models import RecommendationEventV2 as Event
+        with self.catalogue(PROFILES[2]):
+            self.warmup()
+            sku = 'known-6-0'
+            path = f'/saved-products/{sku}/alternatives'
+            self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)
+            with self.sessions() as db:
+                db.add(Event(id='save-one', user_id=self.user_id, product_id=sku, event_type='save'))
+                db.add(Event(id='reject-one', user_id=self.user_id, product_id='known-6-1', event_type='dislike'))
+                db.get(Product, sku).is_available = 0
+                db.commit()
+            row = next(r for r in self.request('GET', '/saved-products') if r['product']['id'] == sku)
+            self.assertNotEqual(row['product']['availability_state'], 'available')
+            self.assertEqual({p['id'] for p in self.request('GET', path)}, {f'known-6-{i}' for i in range(2, 6)})
+            with self.sessions() as db:
+                db.add(Event(id='unsave-one', user_id=self.user_id, product_id=sku, event_type='unsave'))
+                db.commit()
+            self.assertEqual(self.client.get(path, headers=self.headers).status_code, 404)
+
+    def test_manual_preferences_survive_without_catalogue_and_can_be_cleared(self):
+        from app.services.mie_scoring import load_user_taste_feature_map
+        with self.catalogue(PROFILES[2]):
+            self.warmup()
+            path = '/taste-profile/me/preferences'
+            settings = dict(favorite_brands=['  Outside  Brand '], avoid_brands=['Other'],
+                            favorite_styles=['minimalism'], avoid_styles=[])
+            response = self.request('PUT', path, json=settings)
+            self.assertEqual(response['favorite_brands'], ['outside brand'])
+            self.assertEqual(self.request('GET', '/taste-profile/me')['manual_preferences'], response)
+            with self.sessions() as db:
+                features = load_user_taste_feature_map(db, user_id=self.user_id)
+                self.assertEqual(features['brand', 'outside brand'], (1, 1))
+                self.assertEqual(features['brand', 'other'], (-1, 1))
+            self.assertEqual(self.client.put(path, headers=self.headers,
+                json={**settings, 'avoid_brands': ['outside brand']}).status_code, 422)
+            self.request('PUT', path, json={key: [] for key in settings})
+            with self.sessions() as db:
+                self.assertNotIn(('brand', 'outside brand'), load_user_taste_feature_map(db, user_id=self.user_id))
+
     def negative(self, defect):
         with self.catalogue(PROFILES[2]):
             self.warmup()
@@ -299,6 +369,15 @@ for profile in PROFILES:
     setattr(OutfitCoverageTests, 'test_complete_session_' + profile.name.replace('-', '_'), positive_case(profile))
 for defect in ('unknown_shoe_units', 'wrong_shoe_size', 'out_of_stock_bottom', 'whole_budget'):
     setattr(OutfitCoverageTests, 'test_honest_empty_' + defect, negative_case(defect))
+
+
+class TasteDeckOutfitCoverageTests(OutfitCoverageTests):
+    """Run the same independent purchase oracle after taste-only calibration."""
+
+    def request(self, method, path, **options):
+        if path == '/onboarding/style-swipe':
+            options.setdefault('params' if method == 'GET' else 'json', {})['taste_only'] = True
+        return super().request(method, path, **options)
 
 
 if __name__ == '__main__':

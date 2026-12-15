@@ -8,12 +8,16 @@ Future<bool> openMerchantLink(
   ApiClient api,
   String productId, {
   required String surface,
+  num? expectedPrice,
   Map<String, dynamic> contextMeta = const {},
   Future<bool> Function(Uri uri)? openUrl,
   bool recordRecommendationEvent = true,
 }) async {
   final session = api.sessionEpoch;
-  final response = await api.affiliateClick(productId);
+  final response = await api.affiliateClick(
+    productId,
+    expectedPrice: expectedPrice,
+  );
   final uri = Uri.tryParse(response['url']?.toString() ?? '');
   if (uri == null ||
       !{'http', 'https'}.contains(uri.scheme) ||

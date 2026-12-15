@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import FitProfile, Outfit, Product, User
+from ..models import FitProfile, Outfit, Product, User, UserPreference
 from ..money import as_rubles, json_rubles
 from ..services.outfit_engine_v2 import SCENARIO_SLOT_OPTIONS, _hard_ok, _scenario_key, product_slot
 from ..services.outfit_quality import scenario_product_ok, outfit_compatible
@@ -43,6 +45,9 @@ def visible_outfits(db: Session, user: User, rows: list[Outfit], *, rules=None) 
   activation = db.get(ActivationSession, user.id)
   ids = {str(pid) for row in rows for pid in (row.items_json or {}).values() if pid}
   products = {p.id: p for p in db.execute(select(Product).where(Product.id.in_(ids))).scalars()} if ids else {}
+  ratings = dict(db.execute(select(UserPreference.key, UserPreference.score).where(
+      UserPreference.user_id == user.id, UserPreference.category == 'outfit_reaction',
+      UserPreference.key.in_([r.id for r in rows]))).all()) if rows else {}
   result = []
   previous_keys: list[tuple[str, set[str]]] = []
   for row in rows:
@@ -71,6 +76,8 @@ def visible_outfits(db: Session, user: User, rows: list[Outfit], *, rules=None) 
     item = outfit_to_api(row, {s: product_to_api(p) for s, p in slots.items()})
     item["items"] = {s: p.id for s, p in slots.items()}
     item.update(outfit_completeness(slots))
+    if row.id in ratings:
+      item["reaction"] = ratings[row.id]
     item["total_price"] = json_rubles(total)
     result.append(item)
   return result
@@ -151,3 +158,30 @@ def _set_saved(db, user_id, outfit_id, saved):
       mutation.mark_changed()
   db.commit()
   return {"status": "ok", "outfit_id": outfit_id}
+
+
+class LookReaction(BaseModel):
+  value: Literal[-1, 0, 1]
+
+
+@router.post('/outfits/{outfit_id}/reaction')
+def rate_look(outfit_id: str, payload: LookReaction, db: Session = Depends(get_db),
+              credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+  user = user_from_token(credentials, db)
+  with owner_mutation(db, user.id) as mutation:
+    look = db.get(Outfit, outfit_id)
+    if not look or look.user_id != user.id:
+      raise HTTPException(404, 'Образ не найден.')
+    if payload.value and ('shoes' not in look.items_json or not visible_outfits(db, user, [look])):
+      raise HTTPException(409, 'Образ больше недоступен. Обновите подборку.')
+    rating = db.scalar(select(UserPreference).where(UserPreference.user_id == user.id,
+        UserPreference.category == 'outfit_reaction', UserPreference.key == outfit_id))
+    if (rating.score if rating else 0) != payload.value:
+      if rating is None:
+        rating = UserPreference(id=str(uuid4()), user_id=user.id, category='outfit_reaction',
+                                key=outfit_id, source='outfit')
+        db.add(rating)
+      rating.score = payload.value
+      mutation.mark_changed()
+  db.commit()
+  return {'reaction': payload.value}

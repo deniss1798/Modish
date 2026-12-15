@@ -72,6 +72,63 @@ class ActivationTests(unittest.TestCase):
         self.assertNotIn(pid,[p['id'] for p in a.swipe_deck(self.db,self.user,self.session)['products']])
         self.assertEqual(self.db.scalar(select(func.count()).select_from(RecommendationEventV2)),1)
 
+    def test_taste_undo_returns_card_and_reopens_question(self):
+        from app.api.onboarding import StyleSwipeRequest, post_style_swipe
+        from app.services.activation_deck_session import build_swipe_deck
+        from app.services.reaction_undo import undo_swipe
+        from unittest.mock import patch
+        row = self.product(price=15000)
+        self.db.commit()
+        build_swipe_deck(self.engine, self.user.id, taste_only=True)
+        self.db.expire_all()
+        with patch('app.api.onboarding.user_from_token', return_value=self.user):
+            result = post_style_swipe(StyleSwipeRequest(product_id=row.id, reaction='like',
+                taste_only=True), db=self.db, credentials=None)
+        self.assertEqual(result['rated'], 1)
+        undo_swipe(self.db, self.user.id, result['undo_id'])
+        self.db.commit()
+        deck = build_swipe_deck(self.engine, self.user.id, taste_only=True)
+        self.assertEqual(deck['rated'], 0)
+        self.assertEqual([p['id'] for p in deck['products']], [row.id])
+
+    def test_taste_deck_allows_aesthetic_like_but_never_increases_shopping_budget(self):
+        from app.models import UserTasteFeature
+        from app.services.activation_deck_session import build_swipe_deck
+        from app.services.behavior_profile import load_behavior_profile
+        from app.api.onboarding import StyleSwipeRequest, post_style_swipe
+        from unittest.mock import patch
+
+        expensive = self.product(price=15000)
+        self.product(price=16000, available_sizes=['XS'])
+        self.product(price=16000, gender_target='menswear')
+        self.product(price=16000, availability_status='unknown')
+        self.product(price=26000)
+        self.db.commit()
+        self.assertEqual(build_swipe_deck(self.engine, self.user.id)['products'], [])
+        cards = build_swipe_deck(self.engine, self.user.id, taste_only=True)['products']
+        self.assertEqual([row['id'] for row in cards], [expensive.id])
+        self.assertTrue(cards[0]['above_budget'])
+        self.assertEqual(build_swipe_deck(self.engine, self.user.id)['products'], [])
+        self.db.expire_all()
+        self.assertIsNone(self.db.scalar(select(UserTasteFeature)))
+        with self.assertRaises(HTTPException):
+            a.swipe_feedback(self.db, self.user, self.session, expensive.id, 'like')
+        self.db.rollback()
+        with patch('app.api.onboarding.user_from_token', return_value=self.user):
+            for _ in range(2):
+                response = post_style_swipe(StyleSwipeRequest(product_id=expensive.id, reaction='like',
+                    taste_only=True), db=self.db, credentials=None)
+                self.assertEqual(response['rated'], 1)
+        self.assertEqual(self.fit.budget_max, 10000)
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(RecommendationEventV2)), 1)
+        traits = set(self.db.scalars(select(UserTasteFeature.feature_type)))
+        self.assertTrue({'style', 'color', 'brand'} <= traits)
+        self.assertNotIn('price_band', traits)
+        self.assertEqual(load_behavior_profile(self.db, user_id=self.user.id)['category_prices'], {})
+        affordable = self.product(price=9500)
+        self.assertEqual([p.id for p in a.candidate_pool(self.db, self.user, self.session)], [affordable.id])
+        self.assertFalse(a.product_ok(expensive, self.fit, self.session))
+
     def test_unavailable_photo_does_not_train_taste_or_satisfy_gate(self):
         self.seed(); deck=a.swipe_deck(self.db,self.user,self.session)
         for p in deck['products']:

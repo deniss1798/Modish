@@ -7,6 +7,7 @@ import 'package:integration_test/integration_test_driver.dart';
 
 const _captureNames = {
   'wow',
+  'home',
   'feed',
   'catalogue-consent',
   'catalogue-unknown-size',
@@ -26,7 +27,7 @@ Future<void> _saveArtifacts(Map<String, dynamic>? data) async {
   }
   final captures = data['screenshots'];
   if (captures is! List || captures.length != _captureNames.length) {
-    throw StateError('The local journey must provide all five screenshots.');
+    throw StateError('The local journey must provide all six screenshots.');
   }
   final pngs = <String, List<int>>{};
   for (final capture in captures) {

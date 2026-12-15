@@ -87,6 +87,23 @@ def create_intent(db, user, *, text, request_id, now=None):
     return intent
 
 
+def anchor_saved_product(db, user, intent, product_id):
+    from .saved_alternatives import saved_by
+    from .garment_roles import product_role
+    if not saved_by(db, user.id, product_id):
+        raise IntentError('Вещи нет в сохранённом.', 404)
+    product = db.get(Product, product_id)
+    fit = db.scalar(select(FitProfile).where(FitProfile.user_id == user.id))
+    spec = IntentSpec.model_validate(intent.constraints_json)
+    slot = product_role(product) if product else None
+    if spec.intent_type != 'outfit' or slot not in {'top', 'bottom', 'one_piece', 'shoes'}:
+        raise IntentError('Для этой вещи пока нет подходящего шаблона образа.')
+    if intent_product_problem(product, fit, spec):
+        raise IntentError('Сохранённая вещь не подходит по размеру, цене или наличию.')
+    intent.context_json = {**(intent.context_json or {}), 'saved_product_id': product_id,
+        'replacement': {'locked': {slot: product_id}, 'excluded_ids': []}}
+
+
 def refine_intent(db, user, intent_id, *, text, expected_version, reference_product_id=None, reference_outfit_id=None, now=None):
     intent = get_intent(db, user, intent_id, lock=True, now=now)
     if intent.version != expected_version:
@@ -291,13 +308,27 @@ def remember_results(db, user, intent, spec, fit, products, outfits, stats):
     context = intent.context_json or {}
     if context.get('result_version') == intent.version:
         return
-    intent.context_json = {**context, 'product_ids': [p['product']['id'] for p in products],
+    empty_reason = None
+    if not products and not outfits and not spec.unresolved:
+        empty_reason = ('catalog_empty' if stats.get('catalog_count') == 0 else
+                        'stock_unknown' if stats.get('available_count') == 0 else
+                        'shoes_missing' if stats.get('shoes_missing') else
+                        'size_unconfirmed' if stats.get('size_checked') and not stats.get('size_passed') else
+                        'constraints')
+    intent.context_json = {**context, 'empty_reason': empty_reason,
+        'product_ids': [p['product']['id'] for p in products],
         'outfits': [{'id': o['id'], 'items': o['items']} for o in outfits], 'result_version': intent.version}
+    if intent.version == 1:
+        # Keep only IDs and constraints. Product payloads/prices are always revalidated.
+        snapshot = {key: intent.context_json[key] for key in ('product_ids', 'outfits', 'replacement',
+                    'empty_reason', 'result_version') if key in intent.context_json}
+        intent.context_json = {**intent.context_json, 'original_result': {
+            'constraints': spec.model_dump(), 'context': snapshot}}
     returned = {row['product']['id'] for row in products}
     returned.update(pid for outfit in outfits for pid in outfit['items'].values())
     invalid = sum(bool(intent_product_problem(db.get(Product, pid), fit, spec)) for pid in returned)
     emit(db, user.id, 'results_generated', intent_id=intent.id, version=intent.version, intent_type=spec.intent_type,
-        **stats, returned_count=len(returned), invalid_returned_count=invalid,
+        **stats, reason=empty_reason, returned_count=len(returned), invalid_returned_count=invalid,
         outfit_count=len(outfits), empty=not (products or outfits))
     emit(db, user.id, 'availability_filtered', intent_id=intent.id, version=intent.version,
         catalog_count=stats.get('catalog_count', 0), available_count=stats.get('available_count', 0))
@@ -309,7 +340,11 @@ def remember_results(db, user, intent, spec, fit, products, outfits, stats):
 
 def response_payload(intent, spec, fit, products, outfits):
     state = 'needs_clarification' if spec.unresolved else 'ready'
+    context = intent.context_json or {}
+    stale = (len(products) < len(context.get('product_ids', [])) or len(outfits) < len(context.get('outfits', [])))
     return {'id': intent.id, 'version': intent.version, 'text': intent.free_text,
+        'empty_reason': 'stale' if stale else context.get('empty_reason'),
+        'locked_items': (context.get('replacement') or {}).get('locked', {}),
         'expires_at': _utc(intent.expires_at).isoformat(), 'state': state,
         'constraints': spec.model_dump(), 'products': products, 'outfits': outfits,
         'effective_budget_max': min(fit.budget_max, spec.budget_max or fit.budget_max) if fit and fit.budget_max else None,
@@ -390,14 +425,11 @@ def feedback(db, user, intent_id, *, expected_version, product_id, reason):
     if reason in {'too_expensive', 'not_for_context'}:
         emit(db, user.id, 'reason_dislike', intent_id=intent.id, version=intent.version,
             product_id=product_id, reason=reason)
-    if reason == 'too_expensive':
-        return refine_intent(db, user, intent.id, expected_version=expected_version, text='Слишком дорого',
-            reference_product_id=product_id if spec.intent_type == 'single_item' else None)
     excluded = list(dict.fromkeys([*context.get('excluded_product_ids', []), product_id]))
     if len(excluded) > 200:
         raise IntentError('Начните новый запрос, чтобы продолжить подбор')
     # A task rejection never becomes a permanent item or style rejection.
-    if reason != 'not_for_context':
+    if reason not in {'not_for_context', 'too_expensive'}:
         from .product_event_service import record_product_event
         from ..schemas.product_event import EventRequest
         record_product_event(db, user, EventRequest(product_id=product_id, event_type='dislike',
@@ -406,6 +438,10 @@ def feedback(db, user, intent_id, *, expected_version, product_id, reason):
     locked = {slot: pid for slot, pid in replacement.get('locked', {}).items() if pid != product_id}
     intent.context_json = {**context, 'excluded_product_ids': excluded,
         'replacement': {**replacement, 'locked': locked}}
+    if reason == 'too_expensive':
+        db.flush()  # refine_intent re-reads the locked row with populate_existing.
+        return refine_intent(db, user, intent.id, expected_version=expected_version, text='Слишком дорого',
+            reference_product_id=product_id if spec.intent_type == 'single_item' else None)
     intent.version += 1
     intent.updated_at = datetime.now(timezone.utc)
     emit(db, user.id, 'updated', intent_id=intent.id, version=intent.version, action='feedback')

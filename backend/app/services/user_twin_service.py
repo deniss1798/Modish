@@ -130,7 +130,7 @@ def _targets_for_event(event_type: str, meta: dict | None) -> set[str]:
     "purchase",
     "post_purchase_positive",
   }:
-    return set(DNA_TASTE_DIMENSIONS) | {
+    targets = set(DNA_TASTE_DIMENSIONS) | {
       "category",
       "brand",
       "color",
@@ -140,6 +140,9 @@ def _targets_for_event(event_type: str, meta: dict | None) -> set[str]:
       "material",
       "price_band",
     }
+    if (meta or {}).get('taste_only'):
+      targets.discard('price_band')
+    return targets
   if event_type == "unsave":
     return {"category", "brand", "color", "style"}
   if event_type in {"dislike", "post_purchase_negative"}:
@@ -323,6 +326,8 @@ def apply_event_to_user_twin(
   event_type: str,
   meta: dict | None = None,
   occurred_at: datetime | None = None,
+  undo_checkpoint=None,
+  view_signals=None,
 ) -> list[UserTasteFeature]:
   occurred_at = occurred_at or _now()
   event_type = normalize_event_type(event_type)
@@ -343,10 +348,15 @@ def apply_event_to_user_twin(
     select(UserTasteFeature).where(UserTasteFeature.user_id == user_id,
       tuple_(UserTasteFeature.feature_type, UserTasteFeature.feature_value).in_(keys))
     .execution_options(populate_existing=True))}
+  if undo_checkpoint is not None:
+    from .reaction_undo import capture_features
+    capture_features(undo_checkpoint, keys, existing)
   touched: list[UserTasteFeature] = []
   for feature_type, feature_value in keys:
     multiplier = _target_multiplier(event_type, meta, feature_type)
     feature_signal = signal * multiplier
+    if view_signals is not None:
+      view_signals.append([feature_type, feature_value, feature_signal])
     row = existing.get((feature_type, feature_value))
     if row is None:
       row = _new_feature(user_id=user_id, feature_type=feature_type,

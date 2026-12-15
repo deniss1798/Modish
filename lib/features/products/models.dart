@@ -136,6 +136,7 @@ class Product {
     this.vendorCode = '',
     this.outfitSlot,
     this.recommendationFacts = const {},
+    this.aboveBudget = false,
     this.catalogueDiscovery = false,
     this.sizeVerification = '',
     this.merchantSizes = const [],
@@ -174,6 +175,7 @@ class Product {
   /// Immutable API facts supporting the recommendation that supplied this item.
   /// Presentation URLs and observation timestamps do not change these facts.
   final Map<String, dynamic> recommendationFacts;
+  final bool aboveBudget;
   final bool catalogueDiscovery;
   final String sizeVerification;
   final List<MerchantSize> merchantSizes;
@@ -292,6 +294,7 @@ class Product {
       vendorCode: (json['vendor_code'] ?? '').toString().trim(),
       outfitSlot: json['outfit_slot']?.toString(),
       recommendationFacts: _recommendationFactsFromApi(json),
+      aboveBudget: json['above_budget'] == true,
       catalogueDiscovery: json['catalogue_discovery'] == true,
       sizeVerification: '${json['size_verification'] ?? ''}',
       merchantSizes: List<MerchantSize>.unmodifiable(

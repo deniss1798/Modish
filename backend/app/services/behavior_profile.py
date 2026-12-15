@@ -16,7 +16,8 @@ POSITIVE = {'like': 1.0, 'save': 1.0, 'open_product': .3, 'affiliate_click': 1.0
 EXPOSURE_EVENTS = {'view', 'skip', 'dislike', 'unsave', 'post_purchase_negative', *POSITIVE}
 
 
-def aggregate_behavior(rows):
+def aggregate_behavior(rows, *, as_of=None):
+    recent = {}
     exposures, prices = {}, {}
     for product_id, current_brand, category, event, metadata, occurred_at in rows:
         if event not in EXPOSURE_EVENTS:
@@ -35,6 +36,16 @@ def aggregate_behavior(rows):
                 'dont_like_category', 'not_my_style', 'dont_like_design', 'already_have_similar'}:
             negative = 1.0 if event != 'unsave' else .3
         item['negative'] = max(item['negative'], negative)
+        # A product contributes at most once per calendar day. Ignore passive
+        # views, skips, and contextual refusals in the short-term channel.
+        if as_of is not None and category and event in {'like', 'save', 'dislike'}:
+            stamp = occurred_at if occurred_at.tzinfo else occurred_at.replace(tzinfo=timezone.utc)
+            clock = as_of if as_of.tzinfo else as_of.replace(tzinfo=timezone.utc)
+            age = (clock - stamp).total_seconds() / 86400
+            if 0 <= age < 7 and (event != 'dislike' or reason in {None, 'dont_like_category'}):
+                recent.setdefault((category, product_id, key[-1]), (1 if event != 'dislike' else -1) * (1-age/7))
+        if metadata.get('taste_only'):
+            continue  # Liking an aesthetic says nothing about willingness to pay.
         price = metadata.get('observed_price')
         if category and isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0:
             sample_key = (category, product_id, occurred_at.date().isoformat())
@@ -75,7 +86,11 @@ def aggregate_behavior(rows):
             'preferred_min': quantile(.2) if enough else None,
             'preferred_max': quantile(.8) if enough else None,
             'rejected_price_median': rejected[len(rejected)//2] if rejected else None}
-    return {'version': 1, 'basis': 'unique_product_day_visible_actions_last_90_days',
+    momentum = {}
+    for (category, _, _), signal in recent.items():
+        momentum[category] = momentum.get(category, 0) + signal
+    return {'recent_categories': {key: round(max(-1., min(1., value / 5)), 6)
+        for key, value in momentum.items()}, 'version': 1, 'basis': 'unique_product_day_visible_actions_last_90_days',
         'brands': brands, 'category_prices': price_profile}
 
 
@@ -102,7 +117,7 @@ def load_behavior_profile(db, *, user_id, as_of=None):
         .execution_options(yield_per=500))
     with rows:
         result = aggregate_behavior(merge_behavior_rows(rows, preview, as_of=now,
-            database_clocks=clocks) if preview is not None else rows)
+            database_clocks=clocks) if preview is not None else rows, as_of=now)
     if preview is not None:
         cache_preview_behavior(db, user_id, result, as_of=now)
     return result

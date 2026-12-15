@@ -325,10 +325,20 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
                 onPressed: c.isLoading ? null : c.editActivationPreferences,
                 icon: const Icon(Icons.arrow_back),
               ),
-              const Spacer(),
-              Text(
-                '2 / 3 · Ваш вкус  ${c.styleSwipeRated}/${c.styleSwipeTarget}',
-                style: AppTextStyles.caption,
+              if (c.canUndoStyle)
+                IconButton(
+                  tooltip: 'Отменить оценку',
+                  icon: const Icon(Icons.undo_rounded),
+                  onPressed: c.isLoading
+                      ? null
+                      : () => c.undoSwipe(onboarding: true),
+                ),
+              Expanded(
+                child: Text(
+                  '2 / 3 · Ваш вкус  ${c.styleSwipeRated}/${c.styleSwipeTarget}',
+                  style: AppTextStyles.caption,
+                  textAlign: TextAlign.end,
+                ),
               ),
             ],
           ),
@@ -460,7 +470,9 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '${formatPriceAmount(p.price)} ₽',
+                            p.aboveBudget
+                                ? 'Выше бюджета · оцените стиль'
+                                : '${formatPriceAmount(p.price)} ₽',
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               color: AppColors.accentSoft,

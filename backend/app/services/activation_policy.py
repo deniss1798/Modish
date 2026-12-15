@@ -27,7 +27,12 @@ def confirmed_size(product, fit, session):
     return evaluate_personal_size(product, fit).eligible
 
 
-def product_ok(product, fit, session, *, rules=None):
+def activation_ceiling(fit, *, taste_only=False):
+    segment_max = SEGMENT_BUDGETS['mid']
+    return segment_max if taste_only else min(segment_max, as_rubles(fit.budget_max))
+
+
+def product_ok(product, fit, session, *, rules=None, taste_only=False):
     from .outfit_quality import is_sports_item
     if not fit or not session or fit.gender_target != 'womenswear' or product.gender_target != fit.gender_target:
         return False
@@ -40,7 +45,8 @@ def product_ok(product, fit, session, *, rules=None):
         return False
     if str(product.currency or '').upper() not in {'RUB', 'RUR'}:
         return False
-    if not 300 <= as_rubles(product.price) <= min(25000, as_rubles(fit.budget_max)):
+    ceiling = activation_ceiling(fit, taste_only=taste_only)
+    if not 300 <= as_rubles(product.price) <= ceiling:
         return False
-    return (evaluate_eligibility(product, fit).eligible and bool(_public_web_url(product.image_url))
+    return (evaluate_eligibility(product, fit, budget_max=ceiling).eligible and bool(_public_web_url(product.image_url))
             and (rules is None or product_passes_source_rules(product, rules)))

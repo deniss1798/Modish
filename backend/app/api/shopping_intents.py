@@ -34,6 +34,38 @@ def create(payload: IntentCreateRequest, db: Session = Depends(get_db),
     return build_intent_response(bind, user_id, **payload.model_dump())
 
 
+@router.get('')
+def history(db: Session = Depends(get_db),
+            credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from ..models import ShoppingIntent
+    user = user_from_token(credentials, db)
+    require_warm_feed(db, user)
+    now = datetime.now(timezone.utc)
+    rows = db.scalars(select(ShoppingIntent).where(ShoppingIntent.user_id == user.id)
+                      .order_by(ShoppingIntent.updated_at.desc(), ShoppingIntent.id.desc()).limit(30))
+    return [{'id': row.id, 'text': row.free_text, 'updated_at': service._utc(row.updated_at).isoformat(),
+             'active': bool(row.active and service._utc(row.expires_at) > now),
+             'source_outfit_id': (row.context_json or {}).get('source_outfit_id'),
+             'saved_product_id': (row.context_json or {}).get('saved_product_id'),
+             'pending': service.generation_pending(row)} for row in rows]
+
+
+@router.post('/{intent_id}/alternatives')
+def alternatives(intent_id: str, payload: IntentOutfitAction, db: Session = Depends(get_db),
+                 credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+    return _independent_mutation(db, user_from_token(credentials, db), intent_id,
+                                 operation='alternatives', expected_version=payload.expected_version)
+
+
+@router.post('/{intent_id}/outfits/{outfit_id}/pin')
+def pin(intent_id: str, outfit_id: str, payload: IntentOutfitReplace, db: Session = Depends(get_db),
+        credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+    return _independent_mutation(db, user_from_token(credentials, db), intent_id,
+                                 operation='pin', outfit_id=outfit_id, **payload.model_dump())
+
+
 @router.get('/{intent_id}')
 def read(intent_id: str, db: Session = Depends(get_db),
          credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
@@ -61,7 +93,24 @@ def _independent_mutation(db, user, intent_id, **options):
     if db.new or db.dirty or db.deleted:
         raise RuntimeError('Intent mutation request cannot own uncommitted writes')
     db.close()
-    return build_mutation_response(bind, user_id, intent_id, **options)
+    try:
+        return build_mutation_response(bind, user_id, intent_id, **options)
+    except HTTPException as error:
+        from ..services.intent_mutation_session import NO_REPLACEMENT_MESSAGE
+        if options['operation'] == 'replace' and error.status_code == 400 and error.detail == NO_REPLACEMENT_MESSAGE:
+            # Count valid exhausted requests separately, after the read-only
+            # ranking transaction. The old task version stays untouched.
+            from ..services.intent_metrics import emit
+            from sqlalchemy.exc import SQLAlchemyError
+            try:
+                with Session(bind) as metrics:
+                    emit(metrics, user_id, 'no_replacement', intent_id=intent_id,
+                         version=options['expected_version'], outfit_id=options['outfit_id'], action=options['slot'])
+                    metrics.commit()
+            except SQLAlchemyError:
+                import logging
+                logging.getLogger(__name__).warning('Unavailable replacement metric write failed')
+        raise
 
 
 @router.post('/{intent_id}/outfits/{outfit_id}/save')

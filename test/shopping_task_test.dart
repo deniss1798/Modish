@@ -6,6 +6,8 @@ import 'package:modish/app.dart';
 import 'package:modish/features/shopping/shopping_task_controller.dart';
 import 'package:modish/features/shopping/shopping_task_screen.dart';
 import 'package:modish/features/recommendations/feed_screen.dart';
+import 'package:modish/features/recommendations/stylist_home.dart';
+import 'package:modish/features/profile/profile_preferences_screen.dart';
 import 'package:modish/features/catalog/discovery_screen.dart';
 import 'package:modish/core/theme/app_theme.dart';
 import 'app_regressions_test.dart' show FakeApi;
@@ -222,7 +224,155 @@ class ClarificationTaskApi extends TaskApi {
   }
 }
 
+class ExtendedStylistApi extends OutfitTaskApi {
+  final anchored = <String>[];
+  @override
+  Future<Map<String, dynamic>> editLook(
+    String text,
+    String requestId,
+    String sourceId,
+  ) async {
+    anchored.add(sourceId);
+    return outfitResult(1);
+  }
+
+  @override
+  Future<Map<String, dynamic>> anchoredIntent(
+    String text,
+    String requestId,
+    String savedProductId,
+  ) async {
+    anchored.add(savedProductId);
+    return outfitResult(1);
+  }
+
+  @override
+  Future<Map<String, dynamic>> rebuildIntent(
+    String id,
+    int version, {
+    String? outfitId,
+    String? slot,
+  }) async {
+    replacedSlot = slot;
+    return outfitResult(version + 1);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> shoppingHistory() async => [
+    {'id': 'task-id', 'text': 'Лоферы в офис', 'active': true},
+  ];
+  @override
+  Future<Map<String, dynamic>> shoppingIntent(String id) async =>
+      outfitResult(5);
+}
+
 void main() {
+  AppController stylist(ExtendedStylistApi api) => AppController(apiClient: api)
+    ..activationStatus = {
+      'recommendation_features': ['stylist_v2', 'shopping_intent_v1'],
+    }
+    ..outfits = (api.outfitResult(1)['outfits'] as List)
+        .cast<Map<String, dynamic>>();
+  test(
+    'Saved anchor, pin, alternatives and history use the correct version',
+    () async {
+      final api = ExtendedStylistApi();
+      final controller = stylist(api);
+      final task = controller.shoppingTask;
+      await task.submit('Образ на каждый день', savedProductId: 'shirt');
+      expect(api.anchored, ['shirt']);
+      await task.rebuild(outfitId: 'look-1', slot: 'top');
+      expect(api.replacedSlot, 'top');
+      expect(task.result?['version'], 2);
+      await task.rebuild();
+      expect(task.result?['version'], 3);
+      await task.resume('task-id');
+      expect(task.result?['version'], 5);
+      await task.submit('Образ на каждый день', sourceOutfitId: 'saved-look');
+      expect(api.anchored.last, 'saved-look');
+      controller.dispose();
+    },
+  );
+
+  for (final size in [const Size(320, 640), const Size(740, 320)]) {
+    testWidgets('Stylist home and swipe navigation at $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final api = ExtendedStylistApi();
+      final controller = stylist(api);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: Scaffold(body: StylistHome(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Для вас'), findsOneWidget);
+      expect(find.byType(FeedScreen), findsNothing);
+      expect(api.recordedEvents, isEmpty);
+      final swipe = find.text('Перейти к свайпам');
+      await tester.scrollUntilVisible(
+        swipe,
+        140,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(swipe);
+      await tester.pumpAndSettle();
+      expect(find.byType(FeedScreen), findsOneWidget);
+      await tester.tap(find.byTooltip('К подборке'));
+      await tester.pumpAndSettle();
+      // The list retains the previously viewed position on return.
+      await tester.scrollUntilVisible(
+        find.text('Для вас'),
+        -150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Для вас'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    });
+  }
+  testWidgets(
+    'History opens active tasks and editor rejects conflicting brands',
+    (tester) async {
+      final controller = stylist(ExtendedStylistApi());
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: ShoppingTaskScreen(controller: controller),
+        ),
+      );
+      await tester.tap(find.byTooltip('История запросов'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Лоферы в офис'));
+      await tester.pumpAndSettle();
+      expect(controller.shoppingTask.result?['version'], 5);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: ProfilePreferencesScreen(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Мои бренды и стили'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'BAON');
+      await tester.enterText(find.byType(TextField).last, ' Baon ');
+      await tester.ensureVisible(find.text('Сохранить'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Сохранить'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Один и тот же бренд есть в обоих списках.'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
   test('Concrete footwear constraints use human-readable labels', () {
     expect(
       constraintLabels({

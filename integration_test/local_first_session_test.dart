@@ -7,6 +7,8 @@
 // The isolated fixture must start with a fresh DB for every run.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +16,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:url_launcher_platform_interface/link.dart' show LinkDelegate;
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 import 'package:modish/app.dart';
 import 'package:modish/core/network/api_client.dart';
 import 'package:modish/core/widgets/modish_widgets.dart';
@@ -30,6 +34,27 @@ const _email = 'device-alpha@example.com';
 const _password = 'SYNTHETIC_DEVICE_PASSWORD_1';
 const _unknownShoe = 'catalogue-unknown-shoe';
 const _base = String.fromEnvironment('MODISH_API_BASE_URL');
+
+// Keep real HTTP, API link resolution and event recording, but stop at the
+// Android handoff. No external merchant or browser is contacted by this test.
+class _FixtureLauncher extends UrlLauncherPlatform {
+  @override
+  LinkDelegate? get linkDelegate => null;
+
+  String? expectedShoe;
+  final launches = <String>[];
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    if (expectedShoe == null ||
+        options.mode != PreferredLaunchMode.externalApplication ||
+        url != 'https://baon.ru/products/$expectedShoe') {
+      throw StateError('Unexpected merchant handoff in local fixture');
+    }
+    launches.add(url);
+    return true;
+  }
+}
 
 void _requireFixtureRequest(Uri uri, Uri origin) {
   if (uri.scheme != origin.scheme ||
@@ -176,6 +201,13 @@ void main() {
         expect(() => _requireFixtureRequest(denied, origin), throwsStateError);
       }
       final requests = <Map<String, String>>[];
+      final previousLauncher = UrlLauncherPlatform.instance;
+      final launcher = _FixtureLauncher();
+      UrlLauncherPlatform.instance = launcher;
+      addTearDown(() => UrlLauncherPlatform.instance = previousLauncher);
+      final acceptedClicks = <String>[];
+      final failedEventStatuses = <int?>[];
+      var onboardingCompletions = 0;
       final searchRows = <Map<String, dynamic>>[];
       final catalogueRows = <Map<String, dynamic>>[];
       final refreshedProducts = <String>{};
@@ -185,7 +217,7 @@ void main() {
       Map<String, dynamic> catalogueEnvelope = {};
       final timings = <String, int>{};
       final screenshots = <String>[];
-      var convertedSurface = false;
+      final boundaryKey = GlobalKey();
       binding.reportData = {
         'scope': 'isolated_local_fixture_real_flutter_http',
         'network_policy': 'fixture_origin_only_real_http',
@@ -204,6 +236,15 @@ void main() {
       );
       dio.interceptors.add(
         InterceptorsWrapper(
+          onError: (error, handler) {
+            if (const {
+              '/recommendations/events',
+              '/metrics/events',
+            }.contains(error.requestOptions.path)) {
+              failedEventStatuses.add(error.response?.statusCode);
+            }
+            handler.next(error);
+          },
           onRequest: (options, handler) {
             if (options.uri.scheme != origin.scheme ||
                 options.uri.host != origin.host ||
@@ -221,6 +262,18 @@ void main() {
             handler.next(options);
           },
           onResponse: (response, handler) {
+            final body = response.requestOptions.data;
+            if (response.requestOptions.path == '/metrics/events' &&
+                body is Map &&
+                body['name'] == 'onboarding_v2_completed') {
+              onboardingCompletions++;
+            }
+            if (response.requestOptions.path == '/recommendations/events' &&
+                body is Map &&
+                body['event_type'] == 'affiliate_click' &&
+                body['meta']?['surface'] == 'shopping_intent') {
+              acceptedClicks.add(body['product_id'] as String);
+            }
             if (response.requestOptions.path == '/fit-profile/me' &&
                 response.statusCode == 200 &&
                 response.data is Map) {
@@ -290,71 +343,82 @@ void main() {
       ).deleteAll();
       controller.goToAuth(registerMode: true);
       await tester.pumpWidget(
-        AppScope(notifier: controller, child: const ModishApp()),
+        RepaintBoundary(
+          key: boundaryKey,
+          child: AppScope(notifier: controller, child: const ModishApp()),
+        ),
       );
       await tester.pump(const Duration(milliseconds: 300));
 
       Future<void> capture(String name) async {
-        try {
-          // Let the route start and then finish its transition on real frames.
-          // A mounted page or completed API call alone is not visual readiness.
-          await tester.pump(const Duration(milliseconds: 350));
-          await tester.pump(const Duration(milliseconds: 700));
-          if (name != 'catalogue-consent' && name != 'profile-parameters') {
-            await _wait(
-              tester,
-              () {
-                final visibleImages = find
-                    .byType(ProductFillImage)
-                    .hitTestable()
-                    .evaluate()
-                    .toList();
-                return visibleImages.isNotEmpty &&
-                    visibleImages.every((element) {
-                      final image = find.byElementPredicate(
-                        (candidate) => identical(candidate, element),
-                      );
-                      return find
-                          .descendant(
-                            of: image,
-                            matching: find.byType(RawImage),
-                          )
-                          .evaluate()
-                          .any(
-                            (child) => (child.widget as RawImage).image != null,
-                          );
-                    });
-              },
-              'decoded product photos for $name screenshot',
-              timeout: const Duration(seconds: 10),
-            );
-          }
+        // Let the route start and then finish its transition on real frames.
+        // A mounted page or completed API call alone is not visual readiness.
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 700));
+        if (name != 'catalogue-consent' && name != 'profile-parameters') {
           await _wait(
             tester,
-            () => binding.transientCallbackCount == 0,
-            'finished animations for $name screenshot',
-            timeout: const Duration(seconds: 5),
+            () {
+              final visibleImages = find
+                  .byType(ProductFillImage)
+                  .hitTestable()
+                  .evaluate()
+                  .toList();
+              return visibleImages.isNotEmpty &&
+                  visibleImages.every((element) {
+                    final image = find.byElementPredicate(
+                      (candidate) => identical(candidate, element),
+                    );
+                    return find
+                        .descendant(of: image, matching: find.byType(RawImage))
+                        .evaluate()
+                        .any(
+                          (child) => (child.widget as RawImage).image != null,
+                        );
+                  });
+            },
+            'decoded product photos for $name screenshot',
+            timeout: const Duration(seconds: 10),
           );
-          await tester.pump(const Duration(milliseconds: 100));
-          if (Platform.isAndroid && !convertedSurface) {
-            await binding.convertFlutterSurfaceToImage();
-            convertedSurface = true;
-            await tester.pump();
-          }
-          final bytes = await binding.takeScreenshot(name);
-          expect(bytes, isNotEmpty);
-          final file = File(
-            '${Directory.systemTemp.path}/modish-local-$name.png',
-          );
-          await file.writeAsBytes(bytes, flush: true);
-          screenshots.add(file.path);
-          // The SDK driver transfers reportData after the test. Keep the PNG
-          // bytes there because app cleanup can remove this device cache file.
-        } on MissingPluginException {
-          binding.reportData!['screenshot_support'] = 'plugin_unavailable';
-        } on PlatformException {
-          binding.reportData!['screenshot_support'] = 'platform_unavailable';
         }
+        await _wait(
+          tester,
+          () => binding.transientCallbackCount == 0,
+          'finished animations for $name screenshot',
+          timeout: const Duration(seconds: 5),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        // Capture the real Flutter surface even on SDKs without the
+        // optional Android screenshot plugin. Keep the driver contract.
+        final boundary =
+            boundaryKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final image = await boundary.toImage(
+          pixelRatio: tester.view.devicePixelRatio,
+        );
+        final ByteData? data;
+        try {
+          data = await image.toByteData(format: ui.ImageByteFormat.png);
+        } finally {
+          image.dispose();
+        }
+        final bytes = data!.buffer.asUint8List(
+          data.offsetInBytes,
+          data.lengthInBytes,
+        );
+        expect(bytes, isNotEmpty);
+        final frames =
+            binding.reportData!.putIfAbsent(
+                  'screenshots',
+                  () => <Map<String, dynamic>>[],
+                )
+                as List;
+        frames.add({'screenshotName': name, 'bytes': bytes});
+        final file = File(
+          '${Directory.systemTemp.path}/modish-local-$name.png',
+        );
+        await file.writeAsBytes(bytes, flush: true);
+        screenshots.add(file.path);
       }
 
       final watch = Stopwatch()..start();
@@ -473,6 +537,116 @@ void main() {
         controller.productFeed.map((card) => card.product.id),
         isNot(contains(_unknownShoe)),
       );
+      if (controller.supportsStylist) {
+        await capture('home');
+        final task = controller.shoppingTask;
+        watch.reset();
+        await _tap(tester, find.widgetWithText(ActionChip, 'На каждый день'));
+        await _wait(
+          tester,
+          () => !task.busy && task.result != null,
+          'daily outfit task',
+        );
+        expect(task.error, isNull);
+        final before = (task.result!['outfits'] as List).first as Map;
+        final original = Map<String, dynamic>.from(before['items'] as Map);
+        final version = task.result!['version'] as int;
+        final replace = find.byKey(
+          ValueKey('replace-outfit-${before['id']}-shoes'),
+        );
+        await tester.scrollUntilVisible(
+          replace,
+          220,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await _tap(tester, replace);
+        await _wait(tester, () => !task.busy, 'shoe replacement');
+        expect(task.error, isNull);
+        expect(task.result!['version'], version + 1);
+        final after = (task.result!['outfits'] as List).first as Map;
+        final items = Map<String, dynamic>.from(after['items'] as Map);
+        final newShoe = items.remove('shoes') as String;
+        expect(newShoe, isNot(original.remove('shoes')));
+        expect(newShoe, startsWith('device-shoes-'));
+        expect(items, original);
+        final save = find.text('Сохранить образ').first;
+        await tester.scrollUntilVisible(
+          save,
+          220,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await _tap(tester, save);
+        await _wait(
+          tester,
+          () =>
+              !task.busy &&
+              controller.savedOutfits.any(
+                (look) => look['items']?['shoes'] == newShoe,
+              ),
+          'saved outfit contains replacement shoe',
+        );
+        expect(task.error, isNull);
+        final detail = find.byKey(
+          ValueKey('detail-outfit-${after['id']}-shoes'),
+        );
+        await tester.scrollUntilVisible(
+          detail,
+          -200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await _tap(tester, detail);
+        await _wait(
+          tester,
+          () => find.byType(ProductDetailScreen).evaluate().isNotEmpty,
+          'replacement detail',
+        );
+        final merchant = find.text('Перейти в магазин');
+        await _wait(
+          tester,
+          () => refreshedProducts.contains(newShoe),
+          'merchant product details refreshed',
+        );
+        await tester.pump(const Duration(milliseconds: 450));
+        await _scrollToHitTarget(tester, merchant, find.byType(ListView).first);
+        launcher.expectedShoe = newShoe;
+        await _tap(tester, merchant);
+        await _wait(
+          tester,
+          () => acceptedClicks.isNotEmpty,
+          'verified merchant URL and feedback receipt',
+        );
+        expect(launcher.launches, ['https://baon.ru/products/$newShoe']);
+        expect(acceptedClicks, [newShoe]);
+        timings['task_replace_save_merchant_handoff'] =
+            watch.elapsedMilliseconds;
+        binding.reportData!['merchant_handoff'] = 'fixture_platform_only';
+        await _back(tester);
+        await _wait(
+          tester,
+          () => find.byType(BackButton).hitTestable().evaluate().isNotEmpty,
+          'return to saved task',
+        );
+        await _tap(tester, find.byType(BackButton));
+        await _wait(
+          tester,
+          () => find
+              .byKey(const PageStorageKey('stylist-home'))
+              .evaluate()
+              .isNotEmpty,
+          'return to stylist',
+        );
+        await tester.scrollUntilVisible(
+          find.text('Перейти к свайпам'),
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await _tap(tester, find.text('Перейти к свайпам'));
+        await _wait(
+          tester,
+          () => find.byTooltip('Сохранить').evaluate().isNotEmpty,
+          'visible swipe deck',
+        );
+      }
       await capture('feed');
 
       final savedId = controller.currentProduct!.product.id;
@@ -670,6 +844,8 @@ void main() {
       expect(find.text('171'), findsOneWidget);
       expect(readFitHeights.last, 171);
       expect(controller.fitProfile['height'], 171);
+      expect(failedEventStatuses, isEmpty);
+      expect(onboardingCompletions, 1);
       expect(tester.takeException(), isNull);
       binding.reportData!['profile_parameters_saved_and_reopened'] = true;
       binding.reportData!['profile_save_navigation_inset'] = navigationInset;

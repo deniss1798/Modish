@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
@@ -716,9 +717,16 @@ class ApiClient {
     String? outfitId,
     Map<String, dynamic>? meta,
   }) async {
+    // Generate once per action. Dio reuses this body after token refresh.
+    final random = Random.secure();
+    final eventId = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
     final response = await _dio.post(
       '/recommendations/events',
       data: {
+        'client_event_id': eventId,
         'event_type': eventType,
         'product_id': productId,
         'outfit_id': outfitId,
@@ -772,6 +780,75 @@ class ApiClient {
 
   Future<Map<String, dynamic>> productById(String id) async {
     final response = await _dio.get('/products/$id');
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, dynamic>> setManualPreferences(
+    Map<String, List<String>> settings,
+  ) async {
+    final response = await _dio.put(
+      '/taste-profile/me/preferences',
+      data: settings,
+    );
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<void> rateLook(String id, int value) async {
+    await _dio.post('/outfits/$id/reaction', data: {'value': value});
+  }
+
+  Future<void> undoSwipe(String id) async {
+    await _dio.post('/recommendations/events/$id/undo');
+  }
+
+  Future<List<Map<String, dynamic>>> shoppingHistory() async {
+    final response = await _dio.get('/shopping-intents');
+    return (response.data as List).cast<Map<String, dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> editLook(
+    String text,
+    String requestId,
+    String sourceId,
+  ) async {
+    final response = await _dio.post(
+      '/shopping-intents',
+      data: {
+        'text': text,
+        'request_id': requestId,
+        'source_outfit_id': sourceId,
+      },
+    );
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, dynamic>> anchoredIntent(
+    String text,
+    String requestId,
+    String savedProductId,
+  ) async {
+    final response = await _dio.post(
+      '/shopping-intents',
+      data: {
+        'text': text,
+        'request_id': requestId,
+        'saved_product_id': savedProductId,
+      },
+    );
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, dynamic>> rebuildIntent(
+    String id,
+    int version, {
+    String? outfitId,
+    String? slot,
+  }) async {
+    final action = outfitId == null ? 'alternatives' : 'outfits/$outfitId/pin';
+    final response = await _dio.post(
+      '/shopping-intents/$id/$action',
+      data: {'expected_version': version, 'slot': ?slot},
+    );
     return Map<String, dynamic>.from(response.data as Map);
   }
 
@@ -928,6 +1005,13 @@ class ApiClient {
     return list;
   }
 
+  Future<List<Map<String, dynamic>>> savedAlternatives(String productId) async {
+    final response = await _dio.get(
+      '/saved-products/${Uri.encodeComponent(productId)}/alternatives',
+    );
+    return (response.data as List).cast<Map<String, dynamic>>();
+  }
+
   Future<Map<String, dynamic>> fitProfileMe() async {
     final response = await _dio.get('/fit-profile/me');
     return Map<String, dynamic>.from(response.data as Map);
@@ -968,6 +1052,7 @@ class ApiClient {
   Future<Map<String, dynamic>> styleSwipeDeck() async {
     final response = await _dio.get(
       '/onboarding/style-swipe',
+      queryParameters: {'taste_only': true},
       options: Options(receiveTimeout: const Duration(seconds: 90)),
     );
     return Map<String, dynamic>.from(response.data as Map);
@@ -979,7 +1064,7 @@ class ApiClient {
   ) async {
     final response = await _dio.post(
       '/onboarding/style-swipe',
-      data: {'product_id': productId, 'reaction': reaction},
+      data: {'product_id': productId, 'reaction': reaction, 'taste_only': true},
     );
     return Map<String, dynamic>.from(response.data as Map);
   }
@@ -1165,9 +1250,13 @@ class ApiClient {
   }
 
   /// Affiliate: зарегистрировать клик и получить финальный URL магазина.
-  Future<Map<String, dynamic>> affiliateClick(String productId) async {
+  Future<Map<String, dynamic>> affiliateClick(
+    String productId, {
+    num? expectedPrice,
+  }) async {
     final response = await _dio.post(
       '/affiliate/click/$productId',
+      queryParameters: {'expected_price': ?expectedPrice},
       options: Options(
         sendTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 30),

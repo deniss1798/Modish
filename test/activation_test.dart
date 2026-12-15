@@ -1,13 +1,16 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:modish/app.dart';
 import 'package:modish/features/onboarding/onboarding_v2_screen.dart';
 import 'package:modish/features/recommendations/feed_screen.dart';
 import 'app_regressions_test.dart' show FakeApi, product;
+import 'support/fixture_http.dart';
 
 class ActivationApi extends FakeApi {
   int rated = 0;
+  bool expensiveFirst = false;
   int deckCalls = 0;
   int completeCalls = 0;
   int swipeCalls = 0;
@@ -30,7 +33,15 @@ class ActivationApi extends FakeApi {
   Future<Map<String, dynamic>> styleSwipeDeck() async {
     deckCalls++;
     return {
-      'products': [for (var i = rated; i < 20; i++) product('swipe-$i')],
+      'products': [
+        for (var i = rated; i < 20; i++)
+          {
+            ...product('swipe-$i'),
+            if (expensiveFirst)
+              'image_url': 'https://ui-fixture.invalid/swipe-$i.jpg',
+            if (expensiveFirst && i == 0) 'above_budget': true,
+          },
+      ],
       'rated': rated,
       'minimum': 15,
       'target': 20,
@@ -48,7 +59,17 @@ class ActivationApi extends FakeApi {
     if (feedbackFails) throw Exception('network unavailable');
     if (reaction != 'unavailable') rated++;
     if (reaction == 'like') hasLikes = true;
-    return {'rated': rated, 'can_continue': rated >= 15 && hasLikes};
+    return {
+      'rated': rated,
+      'can_continue': rated >= 15 && hasLikes,
+      'undo_id': 'vote-$rated',
+    };
+  }
+
+  @override
+  Future<void> undoSwipe(String id) async {
+    expect(id, 'vote-$rated');
+    rated--;
   }
 
   @override
@@ -78,6 +99,19 @@ class ActivationApi extends FakeApi {
 }
 
 void main() {
+  test('Undo on calibration restores server progress and card', () async {
+    final api = ActivationApi();
+    final controller = AppController(apiClient: api)..onboardingV2SubStep = 1;
+    await controller.loadStyleSwipe();
+    final first = controller.styleSwipeCards.first.id;
+    await controller.rateStyleSwipe('like');
+    expect(controller.canUndoStyle, isTrue);
+    await controller.undoSwipe(onboarding: true);
+    expect(controller.styleSwipeCards.first.id, first);
+    expect(controller.styleSwipeRated, 0);
+    expect(controller.canUndoStyle, isFalse);
+    controller.dispose();
+  });
   test(
     'Preferences preserve capabilities until the server updates them',
     () async {
@@ -114,6 +148,35 @@ void main() {
       c.dispose();
     },
   );
+
+  testWidgets('An above-budget swipe is clearly marked as taste only', (
+    tester,
+  ) async {
+    final previous = HttpOverrides.current;
+    addTearDown(() => HttpOverrides.global = previous);
+    await tester.runAsync(() async {
+      HttpOverrides.global = FixtureHttpOverrides(
+        await File('test/fixtures/build12-blouse.jpg').readAsBytes(),
+      );
+    });
+    final api = ActivationApi()..expensiveFirst = true;
+    final c = AppController(apiClient: api)..onboardingV2SubStep = 1;
+    await c.loadStyleSwipe();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: OnboardingV2Screen(controller: c)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Выше бюджета · оцените стиль'), findsOneWidget);
+    await tester.tap(find.text('Нравится'));
+    await tester.pumpAndSettle();
+    expect(find.text('Выше бюджета · оцените стиль'), findsNothing);
+    expect(api.swipeCalls, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
 
   testWidgets('Failed swipe offers a deck refresh without replaying the vote', (
     tester,

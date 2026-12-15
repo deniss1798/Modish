@@ -66,6 +66,78 @@ void main() {
     onUnauthorized: onUnauthorized,
   );
 
+  test(
+    'A reaction keeps its ID on 401 replay but not on the next tap',
+    () async {
+      final adapter = DeferredAdapter();
+      final api = client(adapter)
+        ..applyToken('old')
+        ..refreshToken = 'SYNTHETIC_REFRESH_TOKEN_A';
+      Future<void> like() async {
+        await api.recordRecommendationEvent(eventType: 'like', productId: 'p');
+      }
+
+      String key(int index) =>
+          adapter.requests[index].options.data['client_event_id'] as String;
+      final first = like();
+      await waitForRequests(adapter, 1);
+      final original = key(0);
+      expect(original, matches(RegExp(r'^[a-f0-9]{32}$')));
+      adapter.requests[0].complete({}, 401);
+      await waitForRequests(adapter, 2);
+      adapter.requests[1].complete({
+        'access_token': 'SYNTHETIC_ACCESS_TOKEN_B',
+      });
+      await waitForRequests(adapter, 3);
+      expect(key(2), original);
+      adapter.requests[2].complete({'status': 'ok'});
+      await first;
+      final second = like();
+      await waitForRequests(adapter, 4);
+      expect(key(3), isNot(original));
+      adapter.requests[3].complete({'status': 'ok'});
+      await second;
+    },
+  );
+
+  test(
+    'Merchant check sends the displayed price and omits unknown prices',
+    () async {
+      final adapter = DeferredAdapter();
+      final api = client(adapter)..applyToken('old');
+      final priced = api.affiliateClick('shirt', expectedPrice: 2999.99);
+      await waitForRequests(adapter, 1);
+      expect(adapter.requests.first.options.queryParameters, {
+        'expected_price': 2999.99,
+      });
+      adapter.requests.first.complete({});
+      await priced;
+      final legacy = api.affiliateClick('shirt');
+      await waitForRequests(adapter, 2);
+      expect(
+        adapter.requests.last.options.queryParameters,
+        isNot(contains('expected_price')),
+      );
+      adapter.requests.last.complete({});
+      await legacy;
+    },
+  );
+
+  test('Taste calibration opts in on both the deck and rating', () async {
+    final adapter = DeferredAdapter();
+    final api = client(adapter)..applyToken('old');
+    final deck = api.styleSwipeDeck();
+    await waitForRequests(adapter, 1);
+    expect(adapter.requests.first.options.queryParameters['taste_only'], true);
+    adapter.requests.first.complete({});
+    await deck;
+    final vote = api.styleSwipeFeedback('shirt', 'like');
+    await waitForRequests(adapter, 2);
+    expect(adapter.requests.last.options.data['taste_only'], true);
+    adapter.requests.last.complete({});
+    await vote;
+  });
+
   for (final method in ['GET', 'POST']) {
     test(
       'Immediate logout cancels $method before interceptor dispatch',
@@ -215,7 +287,10 @@ void main() {
     adapter.requests[2].complete({'detail': 'expired'}, 401);
     await waitForRequests(adapter, 4);
     expect(adapter.requests[3].options.path, '/auth/refresh');
-    expect(adapter.requests[3].options.data['refresh_token'], 'SYNTHETIC_REFRESH_TOKEN_4');
+    expect(
+      adapter.requests[3].options.data['refresh_token'],
+      'SYNTHETIC_REFRESH_TOKEN_4',
+    );
     adapter.requests[1].complete({
       'access_token': 'SYNTHETIC_ACCESS_TOKEN_1',
       'refresh_token': 'SYNTHETIC_REFRESH_TOKEN_2',

@@ -15,7 +15,7 @@ class ShoppingTaskController extends ChangeNotifier {
   bool busy = false;
   String? error;
   String? _requestId;
-  String? _requestText;
+  (String, String?, String?)? _requestText;
   int _generation = 0;
   final _viewed = <String>{};
   final _positiveActions = <String>{};
@@ -60,6 +60,8 @@ class ShoppingTaskController extends ChangeNotifier {
     String text, {
     bool refine = false,
     String? referenceProductId,
+    String? savedProductId,
+    String? sourceOutfitId,
   }) async {
     if (busy || text.trim().isEmpty) return;
     final expired = discardExpired();
@@ -92,15 +94,23 @@ class ShoppingTaskController extends ChangeNotifier {
           response = await api.shoppingIntent(previous['id'] as String);
         }
       } else {
-        if (_requestText != text.trim()) {
-          _requestText = text.trim();
+        if (_requestText != (text.trim(), savedProductId, sourceOutfitId)) {
+          _requestText = (text.trim(), savedProductId, sourceOutfitId);
           final random = Random.secure();
           _requestId = List.generate(
             16,
             (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
           ).join();
         }
-        response = await api.createShoppingIntent(text.trim(), _requestId!);
+        response = sourceOutfitId != null
+            ? await api.editLook(text.trim(), _requestId!, sourceOutfitId)
+            : savedProductId == null
+            ? await api.createShoppingIntent(text.trim(), _requestId!)
+            : await api.anchoredIntent(
+                text.trim(),
+                _requestId!,
+                savedProductId,
+              );
       }
       if (!_disposed && request == _generation) result = response;
     } catch (e) {
@@ -251,6 +261,38 @@ class ShoppingTaskController extends ChangeNotifier {
       }
       return response;
     });
+  }
+
+  Future<void> resume(String id) async {
+    if (busy) return;
+    clear();
+    final request = ++_generation;
+    busy = true;
+    notifyListeners();
+    try {
+      final current = await api.shoppingIntent(id);
+      if (!_disposed && request == _generation) result = current;
+    } catch (e) {
+      if (!_disposed && request == _generation) _handleError(e);
+    } finally {
+      if (!_disposed && request == _generation) {
+        busy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> rebuild({String? outfitId, String? slot}) async {
+    final current = result;
+    if (current == null) return;
+    await _action(
+      () => api.rebuildIntent(
+        current['id'] as String,
+        current['version'] as int,
+        outfitId: outfitId,
+        slot: slot,
+      ),
+    );
   }
 
   Future<void> replaceItem(String outfitId, String slot) async {

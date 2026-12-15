@@ -37,6 +37,83 @@ class _SavedScreenState extends State<SavedScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _alternatives(prod.Product original) async {
+    final c = widget.controller;
+    final epoch = c.api.sessionEpoch;
+    final request = c.api.savedAlternatives(original.id);
+    final selected = await showModalBottomSheet<prod.Product>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        child: FutureBuilder<List<Map<String, dynamic>>>(
+          future: request,
+          builder: (context, snapshot) {
+            if (snapshot.hasError || c.api.sessionEpoch != epoch) {
+              return const Center(
+                child: Text(
+                  'Не удалось проверить наличие. Попробуйте позже.',
+                  textAlign: TextAlign.center,
+                ),
+              );
+            }
+            if (!snapshot.hasData) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final options = snapshot.requireData.map(prod.Product.fromApi);
+            return ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+              children: [
+                const ListTile(
+                  title: Text('Варианты на замену'),
+                  subtitle: Text('В вашем размере и бюджете'),
+                ),
+                if (options.isEmpty)
+                  const ListTile(
+                    title: Text(
+                      'Сейчас в этой категории нет подходящей замены.',
+                    ),
+                  ),
+                for (final option in options)
+                  ListTile(
+                    leading: SizedBox(
+                      width: 48,
+                      height: 56,
+                      child: ProductFillImage(
+                        imageUrl: option.imageUrl,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    title: Text(
+                      option.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${option.brand} · ${formatPriceAmount(option.price)} ₽',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.pop(context, option),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    if (!mounted || selected == null || c.api.sessionEpoch != epoch) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ProductDetailScreen(
+          controller: c,
+          card: prod.FeedCard(product: selected, reason: ''),
+        ),
+      ),
+    );
+  }
+
   Future<void> _remove(String id, {bool outfit = false}) async {
     final c = widget.controller;
     if (outfit) {
@@ -117,6 +194,8 @@ class _SavedScreenState extends State<SavedScreen> {
           )
         else
           ...c.savedProductRows.map((row) {
+            final stock = row['product']['availability_state'];
+            final needsReplacement = stock != null && stock != 'available';
             final product = prod.Product.fromApi(
               Map<String, dynamic>.from(row['product'] as Map),
             );
@@ -126,15 +205,17 @@ class _SavedScreenState extends State<SavedScreen> {
                 padding: const EdgeInsets.all(12),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(16),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => ProductDetailScreen(
-                        controller: c,
-                        card: prod.FeedCard(product: product, reason: ''),
-                      ),
-                    ),
-                  ),
+                  onTap: needsReplacement
+                      ? () => _alternatives(product)
+                      : () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ProductDetailScreen(
+                              controller: c,
+                              card: prod.FeedCard(product: product, reason: ''),
+                            ),
+                          ),
+                        ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -191,24 +272,35 @@ class _SavedScreenState extends State<SavedScreen> {
                               ),
                             ),
                             const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    '${formatPriceAmount(product.price)} ₽',
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w700,
+                            if (needsReplacement) ...[
+                              Text(
+                                stock == 'unavailable'
+                                    ? 'Нет в наличии'
+                                    : 'Наличие не подтверждено',
+                              ),
+                              TextButton(
+                                onPressed: () => _alternatives(product),
+                                child: const Text('Найти замену'),
+                              ),
+                            ] else
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${formatPriceAmount(product.price)} ₽',
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                const Icon(
-                                  Icons.chevron_right,
-                                  color: AppColors.muted,
-                                  size: 20,
-                                ),
-                              ],
-                            ),
+                                  const Icon(
+                                    Icons.chevron_right,
+                                    color: AppColors.muted,
+                                    size: 20,
+                                  ),
+                                ],
+                              ),
                           ],
                         ),
                       ),

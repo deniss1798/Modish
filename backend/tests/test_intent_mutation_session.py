@@ -66,6 +66,65 @@ class IntentMutationSessionTests(unittest.TestCase):
             operation=options.pop('operation', 'refine'), expected_version=options.pop('expected_version', first['version']),
             **options)
 
+    def test_pin_one_replaces_both_other_slots_and_preserves_version_on_conflict(self):
+        with self.sessions() as db:
+            self.product(db, 'second-bottom', price=Decimal('3200.11'))
+            db.commit()
+        first = self.outfit()
+        before = first['outfits'][0]
+        options = dict(operation='pin', outfit_id=before['id'], slot='top')
+        result = self.mutate(first, **options)
+        self.assertEqual(result['locked_items'], {'top': 'top'})
+        self.assertTrue(result['outfits'])
+        for look in result['outfits']:
+            self.assertEqual(look['items']['top'], 'top')
+            for slot in ('bottom', 'shoes'):
+                self.assertNotEqual(look['items'][slot], before['items'][slot])
+        state = self.state(first['id'])
+        with self.assertRaises(HTTPException) as error:
+            self.mutate(first, **options)
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(self.state(first['id']), state)
+
+    def test_original_create_key_replays_first_page_after_advancing_task(self):
+        first = self.single()
+        second = self.mutate(first, operation='alternatives')
+        self.assertEqual(second['version'], 2)
+        state = self.state(first['id'])
+        with patch.object(creates, 'item_results', side_effect=AssertionError('unexpected rerank')):
+            replay = creates.build_intent_response(self.engine, self.user_id,
+                text=self.text, request_id=self.request_id)
+        self.assertEqual(replay, first)
+        self.assertEqual(state, self.state(first['id']))
+
+    def test_no_alternatives_preserves_existing_results(self):
+        initial = self.single()
+        first = self.mutate(initial, operation='alternatives')
+        seen = {p['product']['id'] for p in initial['products']}
+        self.assertTrue(first['products'])
+        self.assertTrue(seen.isdisjoint(p['product']['id'] for p in first['products']))
+        state = self.state(first['id'])
+        with self.assertRaises(HTTPException) as error:
+            self.mutate(first, operation='alternatives')
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(self.state(first['id']), state)
+
+    def test_saved_anchor_is_required_and_returned_in_history(self):
+        from app.services.product_event_service import record_product_event, EventRequest
+        self.outfit()
+        options = dict(text='Образ на каждый день', request_id='saved-anchor-0001', saved_product_id='top')
+        with self.assertRaises(HTTPException) as error:
+            creates.build_intent_response(self.engine, self.user_id, **options)
+        self.assertEqual(error.exception.status_code, 404)
+        with self.sessions() as db:
+            record_product_event(db, db.get(User, self.user_id), EventRequest(product_id='top', event_type='save'))
+        result = creates.build_intent_response(self.engine, self.user_id, **options)
+        self.assertTrue(result['outfits'])
+        self.assertTrue(all(row['items']['top'] == 'top' for row in result['outfits']))
+        with self.sessions() as db, patch.object(api, 'user_from_token', return_value=db.get(User, self.user_id)):
+            history = api.history(db=db, credentials=None)
+            self.assertEqual(next(row for row in history if row['id'] == result['id'])['saved_product_id'], 'top')
+
     def test_read_only_prepare_freezes_proposal_and_preserves_old_version_until_publish(self):
         first = self.single()
         before, statements = self.state(first['id']), []
@@ -161,6 +220,20 @@ class IntentMutationSessionTests(unittest.TestCase):
         self.assertEqual(self.metrics('outfit_item_replaced'), 1)
         self.assertEqual(self.metrics('intent_updated'), 1)
         self.assertEqual(self.metrics(), 2)
+
+    def test_exhausted_http_replacement_has_one_denominator_per_version_and_slot(self):
+        from app.services.intent_metrics import summary
+        first = self.outfit(alternative=False)
+        for _ in range(2):
+            with self.sessions() as db, self.assertRaises(HTTPException) as error:
+                api._independent_mutation(db, db.get(User, self.user_id), first['id'],
+                    operation='replace', expected_version=1, slot='shoes', outfit_id=first['outfits'][0]['id'])
+            self.assertEqual(error.exception.status_code, 400)
+        with self.sessions() as db:
+            report = summary(db)
+            self.assertEqual(report['replacement_attempts'], 1)
+            self.assertEqual(report['replacement_success_rate'], 0)
+            self.assertEqual(db.get(ShoppingIntent, first['id']).version, 1)
 
     def test_no_replacement_rolls_back_every_existing_version_side_effect(self):
         first = self.outfit(alternative=False)

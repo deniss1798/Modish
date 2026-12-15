@@ -75,6 +75,13 @@ def owner_mutation(db: Session, user_id: str):
     mutation = owners.get(user_id)
     if mutation is None:
         with db.no_autoflush:
+            # SQLite ignores FOR UPDATE. Reserve its writer before reading
+            # personal state so simultaneous first views cannot both insert
+            # the same (owner, product). Respect an existing DB transaction.
+            if db.get_bind().dialect.name == 'sqlite':
+                connection = db.connection()
+                if not connection.connection.driver_connection.in_transaction:
+                    connection.exec_driver_sql('BEGIN IMMEDIATE')
             owner_id = db.scalar(select(User.id).where(User.id == user_id).with_for_update())
             if owner_id is None:
                 raise RecommendationOwnerMissing()

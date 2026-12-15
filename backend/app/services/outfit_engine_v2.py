@@ -708,6 +708,12 @@ def prepare_outfit_batch(db, user, *, count=3, scenario='daily', extra_existing=
        else any(not (product_identity_keys(item.product) & keys) for item in candidate.items.values()))
       for keys in other_keys
     )]
+    if combinations:
+      from .explicit_preferences import pair_bonus, pair_scores
+      ratings = pair_scores(db, user.id)
+      if ratings:
+        combinations.sort(key=lambda c: c.final_score + pair_bonus(ratings,
+            (item.product.id for item in c.items.values())), reverse=True)
     selected = _diverse_top(combinations, limit=need)
     if selected:
       break

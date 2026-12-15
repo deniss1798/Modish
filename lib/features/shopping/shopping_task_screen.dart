@@ -41,13 +41,106 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
     super.dispose();
   }
 
-  Future<void> _submit({String? refinement, String? reference}) async {
+  Future<void> _chooseSource({bool saved = false}) async {
+    final c = widget.controller;
+    final epoch = c.api.sessionEpoch;
+    final rows = saved
+        ? Future.value(c.savedProductRows)
+        : c.api.shoppingHistory();
+    final selected = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: FutureBuilder<List<Map<String, dynamic>>>(
+          future: rows,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return const Center(
+                child: Text(
+                  'Не удалось загрузить историю. Попробуйте ещё раз.',
+                ),
+              );
+            }
+            if (!snapshot.hasData) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final data = snapshot.requireData;
+            if (data.isEmpty) {
+              return Center(
+                child: Text(
+                  saved
+                      ? 'Сначала сохраните вещь в ленте'
+                      : 'Вы пока ничего не искали',
+                ),
+              );
+            }
+            return ListView.builder(
+              itemCount: data.length,
+              itemBuilder: (context, index) {
+                final row = data[index];
+                final product = row['product'] as Map?;
+                return ListTile(
+                  leading: Icon(saved ? Icons.bookmark_border : Icons.history),
+                  title: Text(
+                    saved ? '${product?['title'] ?? ''}' : '${row['text']}',
+                  ),
+                  subtitle: Text(
+                    saved
+                        ? '${product?['brand'] ?? ''}'
+                        : row['active'] == true
+                        ? 'Продолжить подбор'
+                        : 'Повторить запрос',
+                  ),
+                  onTap: () => Navigator.pop(context, row),
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+    if (!mounted ||
+        selected == null ||
+        c.api.sessionEpoch != epoch ||
+        c.shoppingTask.busy) {
+      return;
+    }
+    final id = saved
+        ? selected['product']['id'] as String
+        : selected['saved_product_id'] as String?;
+    setState(() {
+      _text.text = saved ? 'Образ на каждый день' : selected['text'] as String;
+      _refinement.clear();
+      _editing = false;
+      _showRefinement = false;
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (!saved && selected['active'] == true) {
+      await c.shoppingTask.resume(selected['id'] as String);
+    } else {
+      c.shoppingTask.clear();
+      await _submit(
+        savedProductId: id,
+        sourceOutfitId: selected['source_outfit_id'] as String?,
+      );
+    }
+  }
+
+  Future<void> _submit({
+    String? refinement,
+    String? reference,
+    String? savedProductId,
+    String? sourceOutfitId,
+  }) async {
     if ((refinement ?? _text.text).trim().isEmpty) return;
     FocusScope.of(context).unfocus();
     await widget.controller.shoppingTask.submit(
       refinement ?? _text.text,
       refine: refinement != null,
       referenceProductId: reference,
+      savedProductId: savedProductId,
+      sourceOutfitId: sourceOutfitId,
     );
     if (mounted && widget.controller.shoppingTask.error == null) {
       setState(() {
@@ -189,19 +282,31 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
             'Бюджет профиля: до ${formatPriceAmount(result!['effective_budget_max'] as num)} ₽',
           );
         }
-        final message = pending
-            ? 'Подборка ещё готовится. Подождите немного и повторите тот же запрос.'
-            : needsClarification && serverMessage.isEmpty
-            ? unresolved.isEmpty
-                  ? 'Не удалось распознать все условия. Измените формулировку запроса.'
-                  : unresolved.join('\n')
-            : serverMessage.isNotEmpty
-            ? serverMessage
-            : result?['state'] == 'ready' && rows.isEmpty && outfits.isEmpty
-            ? constraints['intent_type'] == 'outfit'
-                  ? noOutfitRecommendationsMessage
-                  : 'Пока нет вещей, которые проходят условия вашего запроса.'
-            : null;
+        final explanation = switch (result?['empty_reason']) {
+          'shoes_missing' =>
+            'Не нашли обувь с подтверждённым размером в вашем бюджете. Для полного образа нужна пара.',
+          'size_unconfirmed' => 'Не удалось подтвердить ваш размер у продавца.',
+          'stock_unknown' =>
+            'Наличие товаров пока не подтверждено. Попробуйте позже.',
+          'catalog_empty' => 'Каталог временно пуст. Попробуйте позже.',
+          'stale' => 'Часть вещей больше недоступна. Обновите подборку.',
+          _ => null,
+        };
+        final message =
+            explanation ??
+            (pending
+                ? 'Подборка ещё готовится. Подождите немного и повторите тот же запрос.'
+                : needsClarification && serverMessage.isEmpty
+                ? unresolved.isEmpty
+                      ? 'Не удалось распознать все условия. Измените формулировку запроса.'
+                      : unresolved.join('\n')
+                : serverMessage.isNotEmpty
+                ? serverMessage
+                : result?['state'] == 'ready' && rows.isEmpty && outfits.isEmpty
+                ? constraints['intent_type'] == 'outfit'
+                      ? noOutfitRecommendationsMessage
+                      : 'Пока нет вещей, которые проходят условия вашего запроса.'
+                : null);
         return Scaffold(
           appBar: AppBar(
             toolbarHeight: MediaQuery.textScalerOf(context).scale(16) > 24
@@ -213,6 +318,12 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
               style: AppTextStyles.sectionTitle,
             ),
             actions: [
+              if (result == null && widget.controller.supportsStylist)
+                IconButton(
+                  tooltip: "История запросов",
+                  onPressed: task.busy ? null : () => _chooseSource(),
+                  icon: const Icon(Icons.history),
+                ),
               if (result != null)
                 IconButton(
                   tooltip: 'Завершить запрос',
@@ -223,9 +334,19 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                 PopupMenuButton<String>(
                   tooltip: 'Действия запроса',
                   enabled: !task.busy,
-                  onSelected: (_) => _closeTask('abandoned'),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'new', child: Text('Новый запрос')),
+                  onSelected: (choice) => choice == 'history'
+                      ? _chooseSource()
+                      : _closeTask('abandoned'),
+                  itemBuilder: (_) => [
+                    if (widget.controller.supportsStylist)
+                      const PopupMenuItem(
+                        value: 'history',
+                        child: Text('История запросов'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'new',
+                      child: Text('Новый запрос'),
+                    ),
                   ],
                 ),
             ],
@@ -339,6 +460,13 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                         error: true,
                       ),
                     if (result == null && !task.busy) ...[
+                      if (widget.controller.supportsStylist &&
+                          widget.controller.savedProductRows.isNotEmpty)
+                        TextButton.icon(
+                          onPressed: () => _chooseSource(saved: true),
+                          icon: const Icon(Icons.bookmark_border),
+                          label: const Text('Собрать образ из сохранённого'),
+                        ),
                       const SizedBox(height: 20),
                       const Text(
                         'Попробуйте запрос',
@@ -513,6 +641,18 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                           style: AppTextStyles.sectionTitle,
                         ),
                       for (final outfit in outfits) _outfit(outfit),
+                      if (widget.controller.supportsStylist &&
+                          (outfits.isNotEmpty || rows.isNotEmpty))
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await task.rebuild();
+                            if (mounted && _scroll.hasClients) {
+                              _scroll.jumpTo(0);
+                            }
+                          },
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Другие варианты'),
+                        ),
                     ],
                   ],
                 ),
@@ -728,6 +868,7 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
               style: AppTextStyles.sectionTitle,
             ),
             const SizedBox(height: 8),
+            const Text('Без учёта доставки', style: AppTextStyles.caption),
             Text('${outfit['reason'] ?? ''}', style: AppTextStyles.caption),
             for (final entry in products.entries)
               Padding(
@@ -806,11 +947,38 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                           ],
                         ),
                       ),
+                      if (task.result?['locked_items']?[entry.key] ==
+                          entry.value['id'])
+                        const Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Вещь закреплена',
+                            style: AppTextStyles.caption,
+                          ),
+                        ),
                       _outfitActions(
                         '${entry.value['id']}',
                         '${outfit['id']}',
                         entry.key,
                       ),
+                      if (widget.controller.supportsStylist)
+                        TextButton.icon(
+                          icon: const Icon(Icons.push_pin_outlined, size: 16),
+                          label: const Text(
+                            'Оставить эту вещь и заменить остальные',
+                          ),
+                          onPressed: task.busy
+                              ? null
+                              : () async {
+                                  await task.rebuild(
+                                    outfitId: '${outfit['id']}',
+                                    slot: entry.key,
+                                  );
+                                  if (mounted && _scroll.hasClients) {
+                                    _scroll.jumpTo(0);
+                                  }
+                                },
+                        ),
                     ],
                   ),
                 ),
