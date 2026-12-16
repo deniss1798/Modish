@@ -36,6 +36,7 @@ class FakeApi extends ApiClient {
   Completer<List<Map<String, dynamic>>>? nextFeed;
   Completer<Map<String, dynamic>>? eventGate;
   int feedCalls = 0;
+  String? emptyFeedReason;
   Map<String, dynamic> lastFilters = {};
   int eventCalls = 0;
   @override
@@ -49,6 +50,7 @@ class FakeApi extends ApiClient {
     List<String> sizes = const [],
     List<String> colors = const [],
     List<String> excludeIds = const [],
+    void Function(String reason)? onEmpty,
   }) {
     feedCalls++;
     lastFilters = {
@@ -62,6 +64,7 @@ class FakeApi extends ApiClient {
     };
     final pending = nextFeed;
     nextFeed = null;
+    if (emptyFeedReason case final String reason) onEmpty?.call(reason);
     return pending?.future ?? Future.value(rows);
   }
 

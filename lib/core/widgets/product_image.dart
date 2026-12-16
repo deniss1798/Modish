@@ -55,15 +55,6 @@ Map<String, String> _imageRequestHeaders(String url) {
   return h;
 }
 
-/// Если эмулятор не ходит в интернет по HTTPS, грузим то же изображение через API-хост.
-String _effectiveFetchUrl(String originalHttps) {
-  if (!ApiClient.useImageProxyForProductImages()) {
-    return originalHttps;
-  }
-  final base = ApiClient.resolvedBaseUrl().replaceAll(RegExp(r'/+$'), '');
-  return '$base/media/proxy-image?url=${Uri.encodeQueryComponent(originalHttps)}';
-}
-
 /// Заголовки для прямого запроса к CDN. Для прокси не нужны (сервер сам шлёт Referer).
 /// Каскад URL при сбое/таймауте (CDN без Referer, гео-блок и т.д.).
 class ProductFillImage extends StatefulWidget {
@@ -149,15 +140,22 @@ class _ProductFillImageState extends State<ProductFillImage> {
     }
   }
 
-  void _armStallTimer(String url, int gen) {
+  // Merchant URLs and transport errors may contain signed query parameters.
+  void _logFailure(String reason, {int? status}) {
+    if (kDebugMode) {
+      debugPrint(
+        'ProductFillImage failure=$reason index=$_index status=${status ?? '-'}',
+      );
+    }
+  }
+
+  void _armStallTimer(int gen) {
     _stallTimer?.cancel();
     if (_candidates.isEmpty || gen != _requestGen) return;
     _stallTimer = Timer(const Duration(seconds: 12), () {
       if (!mounted || gen != _requestGen) return;
       if (_bytes != null) return;
-      debugPrint(
-        'ProductFillImage: stall (no bytes in 12s) gen=$gen idx=$_index url=$url',
-      );
+      _logFailure('timeout');
       _advanceAfterFailure();
     });
   }
@@ -201,15 +199,11 @@ class _ProductFillImageState extends State<ProductFillImage> {
       _loading = true;
       _decodeAdvanceScheduled = false;
     });
-    _armStallTimer(url, gen);
+    _armStallTimer(gen);
 
     final headers = !url.contains('/media/proxy-image?')
         ? _imageRequestHeaders(url)
         : const <String, String>{};
-    if (kDebugMode) {
-      final via = _effectiveFetchUrl(url) == url ? 'direct' : 'proxy';
-      debugPrint('ProductFillImage: GET idx=$_index via=$via url=$url');
-    }
 
     _dio
         .get<List<int>>(url, options: Options(headers: headers))
@@ -221,27 +215,16 @@ class _ProductFillImageState extends State<ProductFillImage> {
           final ct = (resp.headers.value('content-type') ?? '').toLowerCase();
 
           if (code != 200 || data == null || data.isEmpty) {
-            debugPrint(
-              'ProductFillImage: bad response code=$code bytes=${data?.length ?? 0} ct=$ct url=$url',
-            );
+            _logFailure('response', status: code);
             _advanceAfterFailure();
             return;
           }
           if (ct.contains('text/html') ||
               ct.contains('application/json') ||
               ct.contains('application/xml')) {
-            debugPrint(
-              'ProductFillImage: rejected content-type="$ct" (likely error page) url=$url',
-            );
+            _logFailure('rejected_content', status: code);
             _advanceAfterFailure();
             return;
-          }
-          if (ct.isNotEmpty &&
-              !ct.startsWith('image/') &&
-              !ct.contains('octet-stream')) {
-            debugPrint(
-              'ProductFillImage: unexpected content-type="$ct" url=$url (trying decode anyway)',
-            );
           }
 
           setState(() {
@@ -251,13 +234,10 @@ class _ProductFillImageState extends State<ProductFillImage> {
           if (_cache.length >= 40) _cache.remove(_cache.keys.first);
           if (data.length <= 2 * 1024 * 1024) _cache[url] = _bytes!;
         })
-        .catchError((Object e, StackTrace? st) {
+        .catchError((Object error) {
           if (!mounted || gen != _requestGen) return;
           _stallTimer?.cancel();
-          debugPrint('ProductFillImage: dio error idx=$_index url=$url → $e');
-          if (kDebugMode && st != null) {
-            debugPrint('$st');
-          }
+          _logFailure(error is DioException ? error.type.name : 'transport');
           _advanceAfterFailure();
         });
   }
@@ -291,16 +271,11 @@ class _ProductFillImageState extends State<ProductFillImage> {
     });
   }
 
-  void _onDecodeError(Object error, StackTrace? stack) {
+  void _onDecodeError() {
     if (_decodeAdvanceScheduled) return;
     _decodeAdvanceScheduled = true;
     if (_index < _candidates.length) _cache.remove(_candidates[_index]);
-    debugPrint(
-      'ProductFillImage: Image.memory decode error idx=$_index → $error',
-    );
-    if (kDebugMode && stack != null) {
-      debugPrint('$stack');
-    }
+    _logFailure('decode');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _advanceAfterFailure();
     });
@@ -352,7 +327,7 @@ class _ProductFillImageState extends State<ProductFillImage> {
             height: c.maxHeight,
             gaplessPlayback: true,
             errorBuilder: (context, error, stackTrace) {
-              _onDecodeError(error, stackTrace);
+              _onDecodeError();
               return DecoratedBox(
                 decoration: BoxDecoration(
                   color: AppColors.line.withValues(alpha: 0.22),

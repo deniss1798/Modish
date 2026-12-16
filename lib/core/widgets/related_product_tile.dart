@@ -32,8 +32,7 @@ class RelatedProductTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = title.trim().isEmpty ? 'Товар' : title;
-    final symbol = {'RUB', 'RUR'}.contains(currency) ? '₽' : currency;
-    final priceLabel = '${formatPriceAmount(price)} $symbol';
+    final priceLabel = formatProductPrice(price, currency);
     return Semantics(
       button: true,
       label: 'Открыть $name, $priceLabel',

@@ -134,6 +134,55 @@ class CatalogueDiscoveryTests(unittest.TestCase):
     self.db.refresh(fit)
     self.assertEqual(json.dumps(fit.size_profile_json, sort_keys=True), original)
 
+  def test_catalogue_groups_only_current_matching_shoe_labels_even_across_page_break(self):
+    pair = dict(original_url='https://catalog.example.test/p/blue',
+                image_url='https://catalog.example.test/blue.jpg', colors=['blue'])
+    self.product('a', **pair)
+    self.product('b', original_url='https://catalog.example.test/p/other')
+    self.product('c', **pair, available_sizes=['37.5'])
+    self.product('d', **pair, available_sizes=['37,5'])
+    self.product('e', **pair, available_sizes=['38'])
+    for i, changes in enumerate([
+        {'price': 1800}, {'colors': ['red']}, {'brand': 'Other'},
+        {'original_url': 'https://catalog.example.test/p/red'},
+        {'is_available': 0}, {'last_seen_in_feed_at': datetime.now(timezone.utc) - timedelta(hours=75)},
+        {'feed_raw_json': {'size_system': 'EU'}}, {'vendor_code': 'other'},
+        {'available_sizes_detailed': [{'raw_size': '40', 'availability': 'out_of_stock'}]},
+        {'available_sizes_detailed': [{'raw_size': '40', 'availability': 'unknown'}]},
+    ]):
+      self.product(f'x{i}', **{**pair, 'available_sizes': ['40'], **changes})
+    before = self.count_snapshot()
+    page = self.get(category='shoes', limit=1).json()
+    self.assertTrue(page['has_more'])
+    for card in (page['products'][0], self.detail('a').json()):
+      self.assertEqual(card['catalogue_size_labels'], ['37,5', '38', '39'])
+      self.assertEqual(card['available_sizes'], ['39'])
+      self.assertEqual([s['raw_size'] for s in card['merchant_sizes']], ['39'])
+      self.assertIsNone(card['size_system'])
+      self.assertEqual(card['size_verification'], 'not_verified')
+    self.assertNotIn('catalogue_size_labels', self.detail('b').json())
+    self.assertEqual(self.count_snapshot(), before)
+
+  def test_variant_lookup_is_batched_and_never_uses_a_photo_alone(self):
+    for i in range(5):
+      for size in ('38', '39'):
+        self.product(f'{i}-{size}', original_url=f'https://catalog.example.test/p/{i}' if i else None,
+                     image_url=f'https://catalog.example.test/{i}.jpg', available_sizes=[size])
+    lookups = []
+    def statement(_connection, _cursor, sql, *_):
+      if 'products.image_url IN' in sql:
+        lookups.append(sql)
+    event.listen(self.engine, 'before_cursor_execute', statement)
+    try:
+      cards = self.get(category='shoes').json()['products']
+    finally:
+      event.remove(self.engine, 'before_cursor_execute', statement)
+    self.assertEqual(len(cards), 5)
+    self.assertEqual(len(lookups), 1)
+    self.assertNotIn('catalogue_size_labels', cards[0])
+    for card in cards[1:]:
+      self.assertEqual(card['catalogue_size_labels'], ['38', '39'])
+
   def test_non_size_quality_gates_cannot_be_relaxed_by_discovery(self):
     now = datetime.now(timezone.utc)
     cases = [

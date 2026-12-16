@@ -9,6 +9,7 @@ import '../../core/widgets/product_image.dart';
 import '../outfits/outfit_collage.dart';
 import '../outfits/outfit_detail_screen.dart';
 import '../outfits/outfit_presentation.dart';
+import '../outfits/shoe_action.dart';
 import '../products/product_detail_screen.dart';
 import '../shopping/shopping_task_screen.dart';
 import 'feed_screen.dart';
@@ -52,6 +53,11 @@ class _StylistHomeState extends State<StylistHome> {
         })
         .take(3)
         .toList();
+    // An approved clothing base is still useful if no shoe size is verified.
+    // Give complete looks priority, and never advertise a sketch as stock.
+    final base = looks.isEmpty
+        ? c.outfits.where(isClothingBaseOutfit).firstOrNull
+        : null;
     final card = c.currentProduct;
     return RefreshIndicator(
       onRefresh: () async {
@@ -93,6 +99,8 @@ class _StylistHomeState extends State<StylistHome> {
           const SizedBox(height: 14),
           if (looks.isNotEmpty)
             _hero(looks.first)
+          else if (base != null)
+            _hero(base)
           else if (c.isLoading)
             const LinearProgressIndicator()
           else
@@ -163,10 +171,10 @@ class _StylistHomeState extends State<StylistHome> {
               ),
             ),
           ],
-          if (looks.length > 1)
+          if (looks.length > 1 || (base != null && c.outfits.length > 1))
             TextButton(
               onPressed: () => c.setTab(1),
-              child: const Text('Все образы'),
+              child: Text(base != null ? 'Все сочетания одежды' : 'Все образы'),
             ),
         ],
       ),
@@ -174,6 +182,7 @@ class _StylistHomeState extends State<StylistHome> {
   }
 
   Widget _hero(Map<String, dynamic> look) {
+    final base = isClothingBaseOutfit(look);
     final shops = (look['products'] as Map).values
         .whereType<Map>()
         .map((p) => p['shop_label'])
@@ -194,12 +203,26 @@ class _StylistHomeState extends State<StylistHome> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            OutfitCollage(outfit: look, maxHeight: 282),
+            OutfitCollage(
+              outfit: look,
+              maxHeight: 282,
+              onShoeTap: base ? ShoeAction.open(context, c, look) : null,
+            ),
             Padding(
               padding: const EdgeInsets.all(18),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (base) ...[
+                    Text(
+                      'ОСНОВА ОБРАЗА',
+                      style: AppTextStyles.caption.copyWith(
+                        letterSpacing: 1.6,
+                        color: AppColors.accentSoft,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                  ],
                   Text(
                     outfitScenarioLabel('${look['style_direction']}'),
                     style: AppTextStyles.screenTitle,
@@ -217,15 +240,19 @@ class _StylistHomeState extends State<StylistHome> {
                               '${formatPriceAmount(look['total_price'] as num)} ₽',
                               style: AppTextStyles.price,
                             ),
-                            const Text(
-                              'Без учёта доставки',
+                            Text(
+                              base
+                                  ? 'Одежда без доставки'
+                                  : 'Без учёта доставки',
                               style: AppTextStyles.caption,
                             ),
                           ],
                         ),
                       ),
                       IconButton.filled(
-                        tooltip: 'Открыть образ',
+                        tooltip: base
+                            ? 'Открыть основу образа'
+                            : 'Открыть образ',
                         onPressed: open,
                         style: IconButton.styleFrom(
                           backgroundColor: AppColors.accent,
@@ -235,6 +262,10 @@ class _StylistHomeState extends State<StylistHome> {
                       ),
                     ],
                   ),
+                  if (base) ...[
+                    const SizedBox(height: 12),
+                    ShoeAction(outfit: look, controller: c),
+                  ],
                 ],
               ),
             ),

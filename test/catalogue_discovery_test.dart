@@ -145,6 +145,49 @@ Future<void> acceptCatalogue(WidgetTester tester, DiscoveryApi api) async {
 }
 
 void main() {
+  testWidgets(
+    'Shoe variants are display labels only in the unverified catalogue',
+    (tester) async {
+      final input = discoveryProduct('pair')
+        ..['catalogue_size_labels'] = ['37,5', '38', '39', '39', 'EU 40', null]
+        ..['merchant_sizes'] = [
+          {
+            'raw_size': '39',
+            'size_system': 'UNKNOWN',
+            'availability': 'available',
+          },
+        ];
+      final pair = Product.fromApi(input);
+      expect(merchantSizeSummary(pair), 'Размеры магазина: 37,5, 38, 39');
+      expect(pair.availableSizes, ['39']);
+      expect(pair.merchantSizes.single.label, '39');
+      expect(
+        pair.recommendationFacts,
+        isNot(contains('catalogue_size_labels')),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(child: MerchantSizes(product: pair)),
+        ),
+      );
+      expect(find.text('37,5'), findsOneWidget);
+      expect(
+        find.textContaining('Система размеров не указана'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('EU'), findsNothing);
+      input['catalogue_discovery'] = false;
+      expect(Product.fromApi(input).catalogueSizeLabels, isEmpty);
+      input['catalogue_discovery'] = true;
+      ((input['merchant_sizes'] as List).single as Map)['availability'] =
+          'unavailable';
+      expect(
+        merchantSizeSummary(Product.fromApi(input)),
+        'Размеры магазина: 39 · нет в наличии',
+      );
+    },
+  );
+
   test('Merchant metadata is an immutable snapshot and never infers units', () {
     final input = discoveryProduct('p1');
     final parsed = Product.fromApi(input);

@@ -80,6 +80,7 @@ class _ReactionApi extends FakeApi {
     List<String> sizes = const [],
     List<String> colors = const [],
     List<String> excludeIds = const [],
+    void Function(String reason)? onEmpty,
   }) {
     if (failFeed) {
       feedCalls++;
@@ -95,6 +96,7 @@ class _ReactionApi extends FakeApi {
       sizes: sizes,
       colors: colors,
       excludeIds: excludeIds,
+      onEmpty: onEmpty,
     );
   }
 

@@ -20,11 +20,15 @@ class DiscoveryScreen extends StatefulWidget {
     required this.controller,
     this.initialCategory = '',
     this.initialQuery = '',
+    this.minPrice,
+    this.maxPrice,
     this.shoeSelection,
   });
   final AppController controller;
   final String initialCategory;
   final String initialQuery;
+  final int? minPrice;
+  final int? maxPrice;
   final ShoeSelection? shoeSelection;
 
   @override
@@ -56,6 +60,17 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     '': 'Все',
     'shoes': 'Обувь',
     'outerwear': 'Верхняя одежда',
+    'tops': 'Топы',
+    'bottoms': 'Низ',
+    'dresses': 'Платья',
+  };
+
+  String get _priceNotice => switch ((widget.minPrice, widget.maxPrice)) {
+    (final int low, final int high) =>
+      'От ${formatPriceAmount(low)} до ${formatPriceAmount(high)} ₽ за вещь',
+    (final int low, null) => 'От ${formatPriceAmount(low)} ₽ за вещь',
+    (null, final int high) => 'До ${formatPriceAmount(high)} ₽ за вещь',
+    _ => '',
   };
 
   @override
@@ -240,7 +255,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         query: selection == null
             ? _query.text.trim()
             : style.label.toLowerCase(),
-        maxPrice: selection?.maxPrice,
+        minPrice: widget.minPrice,
+        maxPrice: selection?.maxPrice ?? widget.maxPrice,
         limit: selection == null ? 20 : 40,
         cursor: cursor,
       );
@@ -373,6 +389,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             ),
             const SizedBox(height: 16),
             const Text('Размер не проверен', style: AppTextStyles.sectionTitle),
+            if (widget.minPrice != null || widget.maxPrice != null) ...[
+              const SizedBox(height: 12),
+              Text(_priceNotice, style: AppTextStyles.body),
+            ],
             const SizedBox(height: 12),
             Text(
               widget.shoeSelection == null
@@ -480,6 +500,11 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const CatalogueSizeNotice(),
+                                if (widget.minPrice != null ||
+                                    widget.maxPrice != null) ...[
+                                  const SizedBox(height: 12),
+                                  Text(_priceNotice, style: AppTextStyles.body),
+                                ],
                                 const SizedBox(height: 16),
                                 TextField(
                                   key: const ValueKey('catalogue-query'),
@@ -599,7 +624,10 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                             ),
                                             const SizedBox(height: 8),
                                             Text(
-                                              '${formatPriceAmount(product.price)} ${product.currency == 'RUB' ? '₽' : product.currency}',
+                                              formatProductPrice(
+                                                product.price,
+                                                product.currency,
+                                              ),
                                               style: AppTextStyles.price
                                                   .copyWith(fontSize: 16),
                                             ),

@@ -334,7 +334,7 @@ void main() {
       expect(fixture['fixture'], 'modish-device-local');
       expect(fixture['run_id'], matches(RegExp(r'^[0-9a-f]{32}$')));
       expect(fixture['known_size_products'], 64);
-      expect(fixture['unknown_size_products'], 1);
+      expect(fixture['unknown_size_products'], 3);
       expect(fixture['host'], '127.0.0.1');
       expect(fixture['port'], 8773);
       binding.reportData!['fixture_run_id'] = fixture['run_id'];
@@ -355,7 +355,11 @@ void main() {
         // A mounted page or completed API call alone is not visual readiness.
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pump(const Duration(milliseconds: 700));
-        if (name != 'catalogue-consent' && name != 'profile-parameters') {
+        if (!{
+          'catalogue-consent',
+          'profile-parameters',
+          'feed-size-gap',
+        }.contains(name)) {
           await _wait(
             tester,
             () {
@@ -413,7 +417,9 @@ void main() {
                   () => <Map<String, dynamic>>[],
                 )
                 as List;
-        frames.add({'screenshotName': name, 'bytes': bytes});
+        // The driver transports reportData as JSON. Avoid millions of
+        // individual integers when shipping full-resolution Android frames.
+        frames.add({'screenshotName': name, 'pngBase64': base64Encode(bytes)});
         final file = File(
           '${Directory.systemTemp.path}/modish-local-$name.png',
         );
@@ -665,6 +671,32 @@ void main() {
       expect(find.byType(SavedScreen), findsOneWidget);
       expect(find.text(savedTitle), findsOneWidget);
       await _nav(tester, 'Лента');
+      await controller.applyFeedFilters(
+        categories: ['shoes'],
+        minPrice: 1800,
+        maxPrice: 2000,
+      );
+      await _wait(
+        tester,
+        () =>
+            !controller.feedRefreshing &&
+            find
+                .textContaining('не удалось подтвердить ваш размер')
+                .evaluate()
+                .isNotEmpty,
+        'personal feed explains unknown shoe size',
+      );
+      expect(controller.currentProduct, isNull);
+      expect(controller.feedMaxPrice, 2000);
+      await capture('feed-size-gap');
+      await _tap(tester, find.text('Сбросить фильтры'));
+      await _wait(
+        tester,
+        () => !controller.feedRefreshing && controller.currentProduct != null,
+        'restore personal feed after explicit filter reset',
+      );
+      expect(controller.personalFeedEmptyMessage, isNull);
+      expect(controller.feedMaxPrice, isNull);
       await _tap(tester, find.byTooltip('Поиск'));
       expect(find.byType(SearchScreen), findsOneWidget);
       watch.reset();
@@ -755,6 +787,8 @@ void main() {
         (row) => row['id'] == _unknownShoe,
       );
       expect(unknown['size_verification'], 'not_verified');
+      expect(unknown['catalogue_size_labels'], ['37,5', '38', '39']);
+      expect(unknown['available_sizes'], ['38']);
       expect(
         (unknown['merchant_sizes'] as List).any(
           (size) => size['size_system'] == 'UNKNOWN',
@@ -778,6 +812,16 @@ void main() {
       expect(controller.error, isNull);
       expect(tester.takeException(), isNull);
       await capture('catalogue-unknown-size');
+      await tester.scrollUntilVisible(
+        find.text('37,5'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('37,5'), findsOneWidget);
+      expect(
+        find.textContaining('Система размеров не указана'),
+        findsOneWidget,
+      );
 
       await _back(tester);
       await _back(tester);

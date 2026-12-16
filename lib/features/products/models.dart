@@ -140,6 +140,7 @@ class Product {
     this.catalogueDiscovery = false,
     this.sizeVerification = '',
     this.merchantSizes = const [],
+    this.catalogueSizeLabels = const [],
     this.sizeNotice = '',
   });
 
@@ -179,6 +180,9 @@ class Product {
   final bool catalogueDiscovery;
   final String sizeVerification;
   final List<MerchantSize> merchantSizes;
+
+  /// Unverified labels for visually identical merchant offers, for display only.
+  final List<String> catalogueSizeLabels;
   final String sizeNotice;
 
   Set<String> get identityKeys {
@@ -297,6 +301,7 @@ class Product {
       aboveBudget: json['above_budget'] == true,
       catalogueDiscovery: json['catalogue_discovery'] == true,
       sizeVerification: '${json['size_verification'] ?? ''}',
+      catalogueSizeLabels: _catalogueLabels(json),
       merchantSizes: List<MerchantSize>.unmodifiable(
         (json['merchant_sizes'] as List? ?? const [])
             .whereType<Map>()
@@ -304,6 +309,19 @@ class Product {
             .where((size) => size.rawSize.trim().isNotEmpty),
       ),
       sizeNotice: '${json['size_notice'] ?? ''}',
+    );
+  }
+
+  static List<String> _catalogueLabels(Map<String, dynamic> json) {
+    final labels = json['catalogue_size_labels'];
+    if (json['catalogue_discovery'] != true ||
+        json['size_verification'] != 'not_verified' ||
+        labels is! List) {
+      return const [];
+    }
+    final numeric = RegExp(r'^[0-9]{1,2}(?:[.,]5)?$');
+    return List<String>.unmodifiable(
+      labels.whereType<String>().where(numeric.hasMatch).toSet(),
     );
   }
 }

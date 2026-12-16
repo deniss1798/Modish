@@ -295,6 +295,50 @@ void main() {
   );
 
   for (final size in [const Size(320, 640), const Size(740, 320)]) {
+    testWidgets('Unverified shoes leave a shoppable clothing base at $size', (
+      tester,
+    ) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final controller = stylist(ExtendedStylistApi())
+        ..fitProfile = {'budget_max': 15000}
+        ..activationStatus = {
+          'recommendation_features': ['stylist_v2', 'catalogue_discovery_v1'],
+        };
+      final base = controller.outfits.single;
+      (base['products'] as Map).remove('shoes');
+      base['total_price'] = 11000;
+      base['style_direction'] = 'office';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: Scaffold(body: StylistHome(controller: controller)),
+        ),
+      );
+      final choose = find.text('Подобрать обувь');
+      await tester.scrollUntilVisible(
+        choose,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('ОСНОВА ОБРАЗА'), findsOneWidget);
+      expect(find.text('Одежда без доставки'), findsOneWidget);
+      expect(find.byTooltip('Открыть образ'), findsNothing);
+      await tester.pumpAndSettle();
+      await tester.tap(choose);
+      await tester.pumpAndSettle();
+      final discovery = tester.widget<DiscoveryScreen>(
+        find.byType(DiscoveryScreen),
+      );
+      expect(discovery.shoeSelection?.maxPrice, 4000);
+      expect(find.text('Размер не проверен'), findsOneWidget);
+      expect((base['products'] as Map).containsKey('shoes'), isFalse);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    });
+
     testWidgets('Stylist home and swipe navigation at $size', (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -388,6 +432,43 @@ void main() {
     );
   });
 
+  testWidgets(
+    'Missing outfit shoes opens shoes with a price cap instead of searching the whole sentence',
+    (tester) async {
+      final controller = stylist(ExtendedStylistApi())
+        ..activationStatus = {
+          'recommendation_features': ['stylist_v2', 'catalogue_discovery_v1'],
+        };
+      controller.shoppingTask.result = {
+        ...response(),
+        'text': 'Образ в офис до 12000',
+        'constraints': {'intent_type': 'outfit', 'budget_max': 12000},
+        'effective_budget_max': 10000,
+        'empty_reason': 'shoes_missing',
+        'products': <Map<String, dynamic>>[],
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: ShoppingTaskScreen(controller: controller),
+        ),
+      );
+      final browse = find.text('Обувь в каталоге');
+      await tester.ensureVisible(browse);
+      await tester.tap(browse);
+      await tester.pumpAndSettle();
+      final catalogue = tester.widget<DiscoveryScreen>(
+        find.byType(DiscoveryScreen),
+      );
+      expect(catalogue.initialCategory, 'shoes');
+      expect(catalogue.initialQuery, isEmpty);
+      expect(catalogue.maxPrice, 10000);
+      expect(find.text('Размер не проверен'), findsOneWidget);
+      expect(controller.shoppingTask.result?['text'], 'Образ в офис до 12000');
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
   testWidgets(
     'Empty verified results offer a separate catalogue without silently changing size rules',
     (tester) async {

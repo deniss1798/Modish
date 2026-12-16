@@ -78,7 +78,7 @@ from app.models import Product
 from app.api import media_proxy
 
 with app.state.device_fixture_sessions() as db:
-    assert db.scalar(select(func.count()).select_from(Product)) == 65
+    assert db.scalar(select(func.count()).select_from(Product)) == 67
     unknown = db.get(Product, fixture.UNKNOWN_SHOE_ID)
     assert unknown.available_sizes == ['38'] and unknown.feed_raw_json == {}
 
@@ -86,7 +86,7 @@ with TestClient(app) as client:
     assert client.get('/health/live').status_code == 200
     assert client.get('/health/ready').json()['database'] == 'ok'
     info = client.get('/__fixture__/info').json()
-    assert info['known_size_products'] == 64 and info['unknown_size_products'] == 1
+    assert info['known_size_products'] == 64 and info['unknown_size_products'] == 3
     assert len(info['categories']) == 8 and set(info['categories'].values()) == {8}
     assert not any(key in info for key in ('token', 'password', 'jwt', 'email', 'database_url'))
     with patch.object(media_proxy, '_download_image', side_effect=AssertionError('Production download must never run')) as download:
@@ -130,10 +130,14 @@ with TestClient(app) as client:
         feed = client.get('/feed', headers=headers)
         assert feed.status_code == 200 and feed.json()
         assert fixture.UNKNOWN_SHOE_ID not in {row['product']['id'] for row in feed.json()}
+        gap = client.get('/feed', headers=headers, params={'categories': 'shoes', 'min_price': 1800, 'max_price': 2000})
+        assert gap.status_code == 200 and gap.json() == []
+        assert gap.headers['X-Modish-Feed-Empty'] == 'size_unconfirmed'
         catalogue = client.get('/catalog/discovery', headers=headers, params={'category': 'shoes'})
         assert catalogue.status_code == 200
         row = next(row for row in catalogue.json()['products'] if row['id'] == fixture.UNKNOWN_SHOE_ID)
         assert row['size_verification'] == 'not_verified' and row['catalogue_discovery'] is True
+        assert row['catalogue_size_labels'] == ['37,5', '38', '39'] and row['available_sizes'] == ['38']
         print(json.dumps({'real_http_capabilities': True, 'wow_count': len(wow.json()['outfits']),
             'unknown_only_catalogue': True}))
 

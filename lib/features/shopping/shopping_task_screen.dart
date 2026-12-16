@@ -173,13 +173,17 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
-  void _openCatalogue(String query) {
+  void _openCatalogue(String query, {bool shoesOnly = false, int? maxPrice}) {
     FocusScope.of(context).unfocus();
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            DiscoveryScreen(controller: widget.controller, initialQuery: query),
+        builder: (_) => DiscoveryScreen(
+          controller: widget.controller,
+          initialQuery: shoesOnly ? '' : query,
+          initialCategory: shoesOnly ? 'shoes' : '',
+          maxPrice: maxPrice,
+        ),
       ),
     );
   }
@@ -270,6 +274,14 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
         final needsClarification = result?['state'] == 'needs_clarification';
         final emptyReady =
             result?['state'] == 'ready' && rows.isEmpty && outfits.isEmpty;
+        final missingShoes =
+            emptyReady &&
+            constraints['intent_type'] == 'outfit' &&
+            result?['empty_reason'] == 'shoes_missing';
+        final maxPrice =
+            (result?['effective_budget_max'] as num? ??
+                    constraints['budget_max'] as num?)
+                ?.floor();
         final unresolved = (constraints['unresolved'] as List? ?? [])
             .map((value) => '$value'.trim())
             .where((value) => value.isNotEmpty)
@@ -522,8 +534,10 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                               ? Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Text(
-                                      'В отдельном каталоге размер нужно уточнять у магазина.',
+                                    Text(
+                                      missingShoes
+                                          ? 'Можно отдельно посмотреть обувь. Условия образа не применяются, размер нужно уточнить у магазина.'
+                                          : 'В отдельном каталоге размер нужно уточнять у магазина.',
                                       style: AppTextStyles.bodyMuted,
                                     ),
                                     const SizedBox(height: 8),
@@ -533,12 +547,19 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                                       ),
                                       onPressed: () => _openCatalogue(
                                         '${result['text'] ?? _text.text}',
+                                        shoesOnly: missingShoes,
+                                        maxPrice:
+                                            maxPrice == null || maxPrice <= 0
+                                            ? null
+                                            : maxPrice.clamp(1, 25000),
                                       ),
                                       icon: const Icon(
                                         Icons.storefront_outlined,
                                       ),
-                                      label: const Text(
-                                        'Посмотреть в каталоге',
+                                      label: Text(
+                                        missingShoes
+                                            ? 'Обувь в каталоге'
+                                            : 'Посмотреть в каталоге',
                                       ),
                                     ),
                                   ],

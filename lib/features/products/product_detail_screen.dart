@@ -257,12 +257,12 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            '${formatPriceAmount(p.price)} ${p.currency}',
+                            formatProductPrice(p.price, p.currency),
                             style: AppTextStyles.price,
                           ),
                           if (p.oldPrice != null && p.oldPrice! > p.price) ...[
                             Text(
-                              '${formatPriceAmount(p.oldPrice!)} ${p.currency}',
+                              formatProductPrice(p.oldPrice!, p.currency),
                               style: const TextStyle(
                                 color: AppColors.muted,
                                 decoration: TextDecoration.lineThrough,

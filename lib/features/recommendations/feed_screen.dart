@@ -346,6 +346,7 @@ class _EmptyFeed extends StatelessWidget {
             message: hasError
                 ? err
                 : availability.message ??
+                      controller.personalFeedEmptyMessage ??
                       (canReset
                           ? 'Попробуйте убрать часть условий или сбросить фильтры.'
                           : 'Сейчас нет вариантов под ваши параметры. Проверьте подборку позже.'),
@@ -372,12 +373,17 @@ class _EmptyFeed extends StatelessWidget {
                 MaterialPageRoute(
                   builder: (_) => DiscoveryScreen(
                     controller: controller,
+                    minPrice: controller.feedMinPrice,
+                    maxPrice: controller.feedMaxPrice,
                     initialCategory: controller.feedFilterCategories.length == 1
                         ? switch (controller.feedFilterCategories.first) {
                             'Обувь' || 'обувь' || 'shoes' => 'shoes',
                             'Верхняя одежда' ||
                             'верхняя одежда' ||
                             'outerwear' => 'outerwear',
+                            'tops' => 'tops',
+                            'bottoms' => 'bottoms',
+                            'dresses' => 'dresses',
                             _ => '',
                           }
                         : '',
@@ -621,7 +627,6 @@ class _ProductCardView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = card.product;
-    final currency = {'RUB', 'RUR'}.contains(p.currency) ? '₽' : p.currency;
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
@@ -731,7 +736,7 @@ class _ProductCardView extends StatelessWidget {
                             fit: BoxFit.scaleDown,
                             alignment: Alignment.centerLeft,
                             child: Text(
-                              '${formatPriceAmount(p.price)} $currency',
+                              formatProductPrice(p.price, p.currency),
                               style: AppTextStyles.price.copyWith(
                                 fontSize: 18,
                                 color: AppColors.accentSoft,
@@ -744,7 +749,7 @@ class _ProductCardView extends StatelessWidget {
                           Flexible(
                             flex: 2,
                             child: Text(
-                              '${formatPriceAmount(p.oldPrice!)} $currency',
+                              formatProductPrice(p.oldPrice!, p.currency),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(

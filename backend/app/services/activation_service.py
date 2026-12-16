@@ -132,7 +132,7 @@ def _required_roles_available(db, *, required_roles, conditions, hidden, hidden_
 def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=False, filters=None,
                    context=None, taste_features=None, scorer=None, preferences=None, source=None,
                    required_roles=(), outfit_scenario=None, outfit_evaluations=None,
-                   outfit_excluded_keys=(), taste_only=False):
+                   outfit_excluded_keys=(), taste_only=False, diagnostics=None):
     """Full-catalog queries per category; no fresh-item cutoff or embeddings."""
     profile, fit, taste = preferences or _preferences(db, user)
     from .mie_scoring import load_user_taste_feature_map
@@ -202,6 +202,10 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
         stable_conditions.append(Product.source == source)
     if filters and filters.active:
         stable_conditions.extend(filters.sql_conditions())
+        if diagnostics is not None:
+            diagnostics.price_conflict = (
+                (filters.min_price or 0) > activation_ceiling(fit, taste_only=taste_only)
+                or (filters.max_price is not None and filters.max_price < 300))
     base_conditions = [*fresh_stock_conditions(), *stable_conditions]
     if probe_roles and not _required_roles_available(db, required_roles=probe_roles,
             conditions=base_conditions, hidden=hidden, hidden_keys=keys, fit=fit, session=session,
@@ -237,15 +241,23 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
         affordable = AffordableCandidates(limit=50) if outfit_scenario is not None else None
         # Close the thin cursor even when the nonsemantic category is full.
         candidates = ((product for product in replay.rows.get(category, ())) if replay is not None
-            else iter_size_candidates(db, query, fit))
+            else iter_size_candidates(db, query, fit, diagnostics=diagnostics))
         with closing(candidates) as candidates:
             for product in candidates:
                 check_ranking_budget(db)
                 if product.id in hidden: continue
-                if not product_ok(product, fit, session, rules=rules, taste_only=taste_only): continue
+                if not product_ok(product, fit, session, rules=rules, taste_only=taste_only,
+                                  diagnostics=diagnostics):
+                    continue
                 if restrict_categories and not (features(product)['category'] & interests): continue
-                if filters and filters.active and not filters.matches(product): continue
-                if context is not None and not context.allows(product): continue
+                if filters and filters.active and not filters.matches(product):
+                    if diagnostics is not None:
+                        diagnostics.filters_rejected = True
+                    continue
+                if context is not None and not context.allows(product):
+                    if diagnostics is not None:
+                        diagnostics.context_rejected = True
+                    continue
                 if outfit_scenario is not None:
                     from .outfit_quality import scenario_product_ok
                     if (product_role(product) not in {'top', 'bottom', 'one_piece', 'shoes'}
@@ -258,7 +270,10 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
                 # Rejected garments never reserve an identity. Avoid URL/image
                 # normalization until all admission gates have passed.
                 identity = product_identity_keys(product)
-                if keys & identity: continue
+                if keys & identity:
+                    if diagnostics is not None:
+                        diagnostics.duplicate = True
+                    continue
                 keys.update(identity)
                 if semantic_ranking or context is not None or affordable is not None:
                     # Score before the category cutoff. A matching fabric/fit beyond
@@ -567,7 +582,8 @@ def _wow_explanation(products, profile, fit):
     return ' · '.join(parts)
 
 
-def personalized_feed(db, user, session, *, limit=20, exclude_ids=(), filters=None, source=None, scenario='daily', context=None, publish=True):
+def personalized_feed(db, user, session, *, limit=20, exclude_ids=(), filters=None, source=None,
+                      scenario='daily', context=None, publish=True, diagnostics=None):
     from .recommendation_engine import ScoredProduct
     profile, fit, taste = _preferences(db, user)
     from .mie_scoring import load_user_taste_feature_map
@@ -580,7 +596,8 @@ def personalized_feed(db, user, session, *, limit=20, exclude_ids=(), filters=No
         taste_features=taste_features, context=context)
     pool = candidate_pool(db, user, session, exclude_ids=exclude_ids, restrict_categories=True,
                           filters=filters, context=context, taste_features=taste_features,
-                          scorer=scorer, preferences=(profile, fit, taste), source=source)
+                          scorer=scorer, preferences=(profile, fit, taste), source=source,
+                          diagnostics=diagnostics)
     viewed = db.scalar(select(func.count()).select_from(ActivationExposure).where(ActivationExposure.user_id == user.id)) or 0
     first = viewed < 20
     cap = min(max(1, limit), 20 - viewed) if first else min(max(1, limit), 30)

@@ -6,6 +6,8 @@ import 'package:modish/core/network/api_client.dart';
 class RecordingAdapter implements HttpClientAdapter {
   Uri? uri;
   dynamic data;
+  String? emptyReason;
+  String? feedBody;
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -15,10 +17,11 @@ class RecordingAdapter implements HttpClientAdapter {
     uri = options.uri;
     data = options.data;
     return ResponseBody.fromString(
-      options.path == '/fit-profile/me' ? '{}' : '[]',
+      options.path == '/fit-profile/me' ? '{}' : feedBody ?? '[]',
       200,
       headers: {
         Headers.contentTypeHeader: [Headers.jsonContentType],
+        if (emptyReason != null) 'X-Modish-Feed-Empty': [emptyReason!],
       },
     );
   }
@@ -28,6 +31,22 @@ class RecordingAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('Feed diagnostic is scoped to an empty HTTP response', () async {
+    final adapter = RecordingAdapter()..emptyReason = 'size_unconfirmed';
+    final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))
+      ..httpClientAdapter = adapter;
+    addTearDown(dio.close);
+    final api = ApiClient(dio: dio);
+    final reasons = <String>[];
+    expect(await api.productFeed(onEmpty: reasons.add), isEmpty);
+    adapter.feedBody = '[{"id":"p"}]';
+    expect(await api.productFeed(onEmpty: reasons.add), hasLength(1));
+    adapter.feedBody = null;
+    adapter.emptyReason = null;
+    expect(await api.productFeed(onEmpty: reasons.add), isEmpty);
+    expect(reasons, ['size_unconfirmed']);
+  });
+
   test('Size systems are explicit in onboarding and edited profile', () async {
     final adapter = RecordingAdapter();
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))

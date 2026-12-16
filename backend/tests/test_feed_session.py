@@ -9,7 +9,7 @@ from decimal import Decimal
 import unittest
 from unittest.mock import patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import delete, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -255,6 +255,37 @@ class FeedSessionTests(unittest.TestCase):
                     self.assertEqual(len(response), 20)
                     pipeline.assert_called_once()
                     self.assertFalse(auth_db.in_transaction())
+
+    def test_feed_header_explains_empty_only_for_published_page(self):
+        def fetch(**overrides):
+            options = dict(min_price=None, max_price=None, categories=['shoes'],
+                           sizes=[], colors=[], exclude_ids=[], source='shoe-test')
+            options.update(overrides)
+            response = Response()
+            with Session(self.bind) as auth_db:
+                user = auth_db.get(User, self.user_id)
+                with patch.object(products_api, 'user_from_token', return_value=user):
+                    rows = products_api.feed(**options, db=auth_db, response=response)
+            self.assertIsInstance(rows, list)
+            return [row['product']['id'] for row in rows], response.headers.get('X-Modish-Feed-Empty')
+
+        self.assertEqual(fetch(), ([], 'constraints'))
+        self.assertEqual(fetch(min_price=11000), ([], 'price_conflict'))
+        shoe = self.fixture.product('shoe-test-38', 'обувь', 'Лоферы', source='shoe-test', feed_raw_json={})
+        self.db.commit()
+        self.assertEqual(fetch(), ([], 'size_unconfirmed'))
+        shoe.available_sizes = ['39']
+        shoe.feed_raw_json = {'size_system': 'EU'}
+        self.db.commit()
+        self.assertEqual(fetch(), ([], 'size_unconfirmed'))
+        shoe.available_sizes = ['38']
+        self.db.commit()
+        self.assertEqual(fetch(colors=['Белый']), ([], 'filters'))
+        self.assertEqual(self.count(ProductImpression), 0)
+        self.assertEqual(fetch(), (['shoe-test-38'], None))
+        self.fixture.product('shoe-alias', 'обувь', 'Лоферы', source='shoe-test', image_url=shoe.image_url)
+        self.db.commit()
+        self.assertEqual(fetch(exclude_ids=[shoe.id]), ([], 'no_new_items'))
 
     def test_explicit_request_exclusions_and_category_filter_are_preserved(self):
         result = feeds.build_feed_response(self.bind, self.user_id, limit=20,

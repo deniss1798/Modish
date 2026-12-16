@@ -9,6 +9,7 @@ const _captureNames = {
   'wow',
   'home',
   'feed',
+  'feed-size-gap',
   'catalogue-consent',
   'catalogue-unknown-size',
   'profile-parameters',
@@ -27,22 +28,24 @@ Future<void> _saveArtifacts(Map<String, dynamic>? data) async {
   }
   final captures = data['screenshots'];
   if (captures is! List || captures.length != _captureNames.length) {
-    throw StateError('The local journey must provide all six screenshots.');
+    throw StateError(
+      'Expected ${_captureNames.length} local journey screenshots.',
+    );
   }
   final pngs = <String, List<int>>{};
   for (final capture in captures) {
     if (capture is! Map) throw StateError('Invalid screenshot report.');
     final name = capture['screenshotName'];
-    final rawBytes = capture['bytes'];
+    final encoded = capture['pngBase64'];
     if (name is! String ||
         !_captureNames.contains(name) ||
         pngs.containsKey(name) ||
-        rawBytes is! List ||
-        rawBytes.length < 24 ||
-        rawBytes.any((byte) => byte is! int || byte < 0 || byte > 255)) {
+        encoded is! String ||
+        encoded.length < 32) {
       throw StateError('Unexpected, duplicated, or empty screenshot.');
     }
-    final bytes = rawBytes.cast<int>();
+    final bytes = base64Decode(encoded);
+    if (bytes.length < 24) throw StateError('Truncated local screenshot.');
     for (var index = 0; index < _pngSignature.length; index++) {
       if (bytes[index] != _pngSignature[index]) {
         throw StateError('A local screenshot is not a PNG.');

@@ -32,7 +32,7 @@ def activation_ceiling(fit, *, taste_only=False):
     return segment_max if taste_only else min(segment_max, as_rubles(fit.budget_max))
 
 
-def product_ok(product, fit, session, *, rules=None, taste_only=False):
+def product_ok(product, fit, session, *, rules=None, taste_only=False, diagnostics=None):
     from .outfit_quality import is_sports_item
     if not fit or not session or fit.gender_target != 'womenswear' or product.gender_target != fit.gender_target:
         return False
@@ -48,5 +48,11 @@ def product_ok(product, fit, session, *, rules=None, taste_only=False):
     ceiling = activation_ceiling(fit, taste_only=taste_only)
     if not 300 <= as_rubles(product.price) <= ceiling:
         return False
-    return (evaluate_eligibility(product, fit, budget_max=ceiling).eligible and bool(_public_web_url(product.image_url))
+    decision = evaluate_eligibility(product, fit, budget_max=ceiling)
+    if diagnostics is not None:
+        if decision.reason in {'size_unknown', 'size_unavailable_or_unknown'}:
+            diagnostics.size_rejected = True
+        elif decision.eligible:
+            diagnostics.size_passed = True
+    return (decision.eligible and bool(_public_web_url(product.image_url))
             and (rules is None or product_passes_source_rules(product, rules)))

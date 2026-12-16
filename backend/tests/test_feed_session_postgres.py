@@ -171,6 +171,28 @@ class FeedSessionPostgresTests(unittest.TestCase):
         self.assertTrue(all(Decimal(str(row['product']['price'])) <= 500 for row in response))
         self.assert_delivery(response, forbidden=set(selected))
 
+    def test_empty_http_reason_survives_transport_and_never_appears_on_cards(self):
+        app = FastAPI()
+        app.include_router(products_api.router)
+
+        def database():
+            with Session(self.engine, autoflush=False) as db:
+                yield db
+
+        app.dependency_overrides[get_db] = database
+        with TestClient(app) as client, patch.object(products_api, 'user_from_token',
+                side_effect=lambda credentials, db: db.get(User, self.user_id)):
+            empty = client.get('/feed', params={'min_price': 10500})
+            self.assertEqual(empty.status_code, 200)
+            self.assertEqual(empty.json(), [])
+            self.assertEqual(empty.headers['X-Modish-Feed-Empty'], 'price_conflict')
+            self.assert_delivery([])
+            first = client.get('/feed', params={'limit': 5})
+            self.assertEqual(first.status_code, 200)
+            self.assertTrue(first.json())
+            self.assertNotIn('X-Modish-Feed-Empty', first.headers)
+            self.assert_delivery(first.json())
+
     def test_feed_http_releases_auth_session_and_feedback_api_commits_during_ranking(self):
         app, auth_reads = FastAPI(), []
         app.include_router(products_api.router)

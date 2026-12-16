@@ -34,16 +34,38 @@ class CatalogueSizeNotice extends StatelessWidget {
   );
 }
 
+bool _showVariantLabels(Product product) =>
+    product.catalogueDiscovery &&
+    product.sizeVerification == 'not_verified' &&
+    product.catalogueSizeLabels.length > 1 &&
+    product.merchantSizes.isNotEmpty &&
+    product.merchantSizes.every(
+      (size) =>
+          size.sizeSystem == 'UNKNOWN' &&
+          size.availability == 'available' &&
+          product.catalogueSizeLabels.contains(
+            size.rawSize.replaceAll('.', ','),
+          ),
+    );
+
+List<String> _displaySizes(Product product) {
+  if (_showVariantLabels(product)) return product.catalogueSizeLabels;
+  return product.merchantSizes
+      .map((size) {
+        final availability = switch (size.availability) {
+          'unavailable' => ' · нет в наличии',
+          'available' => '',
+          _ => ' · наличие уточните',
+        };
+        return '${size.label}$availability';
+      })
+      .toSet()
+      .toList();
+}
+
 String merchantSizeSummary(Product product) {
-  if (product.merchantSizes.isEmpty) return 'Размеры уточните у магазина';
-  final labels = product.merchantSizes.map((size) {
-    final availability = switch (size.availability) {
-      'unavailable' => ' · нет в наличии',
-      'available' => '',
-      _ => ' · наличие уточните',
-    };
-    return '${size.label}$availability';
-  }).toSet();
+  final labels = _displaySizes(product);
+  if (labels.isEmpty) return 'Размеры уточните у магазина';
   return 'Размеры магазина: ${labels.take(4).join(', ')}${labels.length > 4 ? '…' : ''}';
 }
 
@@ -98,22 +120,14 @@ class MerchantSizes extends StatelessWidget {
         Wrap(
           spacing: 8,
           runSpacing: 8,
-          children: product.merchantSizes.map((size) {
-            final availability = switch (size.availability) {
-              'unavailable' => ' · нет в наличии',
-              'available' => '',
-              _ => ' · наличие уточните',
-            };
+          children: _displaySizes(product).map((label) {
             return Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
                 color: AppColors.chipBg,
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: Text(
-                '${size.label}$availability',
-                style: AppTextStyles.caption,
-              ),
+              child: Text(label, style: AppTextStyles.caption),
             );
           }).toList(),
         ),
@@ -121,8 +135,10 @@ class MerchantSizes extends StatelessWidget {
           (size) => size.sizeSystem == 'UNKNOWN',
         )) ...[
           const SizedBox(height: 10),
-          const Text(
-            'Магазин не указал систему этих размеров. Сверьте их с таблицей размеров на его сайте.',
+          Text(
+            _showVariantLabels(product)
+                ? 'Это обозначения одной модели в каталоге магазина. Система размеров не указана. Уточните размер и наличие у продавца.'
+                : 'Магазин не указал систему этих размеров. Сверьте их с таблицей размеров на его сайте.',
             style: AppTextStyles.bodyMuted,
           ),
         ],

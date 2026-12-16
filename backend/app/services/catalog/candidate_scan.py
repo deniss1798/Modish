@@ -60,7 +60,7 @@ def _may_match_any_confirmed_size(product, fit):
     return _flat_list_matches_any(tuple(str(value) for value in values), _requested_tokens(choices))
 
 
-def iter_size_candidates(db, query, fit, *, batch_size=200):
+def iter_size_candidates(db, query, fit, *, batch_size=200, diagnostics=None):
     check_ranking_budget(db)
     if not 1 <= batch_size <= 500:
         raise ValueError('batch_size must be between 1 and 500')
@@ -99,9 +99,13 @@ def iter_size_candidates(db, query, fit, *, batch_size=200):
             check_ranking_budget(db)
             evidence = loaded.get(row.id, row)
             if not _may_match_any_confirmed_size(evidence, fit):
+                if diagnostics is not None:
+                    diagnostics.size_rejected = True
                 continue
             requested, system = requested_size_for_product(fit, evidence)
             if not may_match_flat_size(evidence, requested, requested_system=system):
+                if diagnostics is not None:
+                    diagnostics.size_rejected = True
                 continue
             pending.append(row.id)
             if len(pending) == batch_size:

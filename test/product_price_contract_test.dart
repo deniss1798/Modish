@@ -67,6 +67,16 @@ void main() {
     expect(formatPriceAmount(1229.0), '1229');
   });
 
+  test(
+    'All product surfaces use the same currency label without conversion',
+    () {
+      expect(formatProductPrice(1900, 'RUB'), '1900 ₽');
+      expect(formatProductPrice(1900.5, ' rur '), '1900,50 ₽');
+      expect(formatProductPrice(1900.5, 'USD'), '1900,50 USD');
+      expect(formatProductPrice(1900, ''), '1900');
+    },
+  );
+
   testWidgets('Product detail shows a sale differing by less than one ruble', (
     tester,
   ) async {
@@ -94,8 +104,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('1229,50 RUB'), findsOneWidget);
-    final oldPrice = find.text('1229,99 RUB');
+    expect(find.text('1229,50 ₽'), findsOneWidget);
+    final oldPrice = find.text('1229,99 ₽');
     expect(oldPrice, findsOneWidget);
     expect(
       tester.widget<Text>(oldPrice).style?.decoration,

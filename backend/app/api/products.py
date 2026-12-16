@@ -216,6 +216,7 @@ def feed(
   sizes: list[str] = Query(default=[]),
   colors: list[str] = Query(default=[]),
   exclude_ids: list[str] = Query(default=[], max_length=120),
+  response: Response = None,
   db: Session = Depends(get_db),
   credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ) -> list[dict[str, Any]]:
@@ -225,7 +226,12 @@ def feed(
   if any(c not in CATEGORY_GROUPS for c in categories):
     raise HTTPException(status_code=422, detail="Неизвестная категория")
   filters = CatalogFilters(min_price, max_price, tuple(categories), tuple(sizes), tuple(colors))
-  return _independent_feed_response(db, u, limit=limit, source=source, scenario=scenario, filters=filters, exclude_ids=exclude_ids)
+  def report_empty(reason):
+    if response is not None:
+      response.headers['X-Modish-Feed-Empty'] = reason
+
+  return _independent_feed_response(db, u, limit=limit, source=source, scenario=scenario,
+      filters=filters, exclude_ids=exclude_ids, on_empty=report_empty)
 
 
 @router.get("/products/{product_id}")

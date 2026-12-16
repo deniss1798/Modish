@@ -4,6 +4,37 @@ import 'package:modish/core/theme/app_theme.dart';
 import 'package:modish/core/widgets/product_image.dart';
 
 void main() {
+  testWidgets('Image failures do not print merchant URLs or query values', (
+    tester,
+  ) async {
+    final previous = debugPrint;
+    final logs = <String>[];
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) logs.add(message);
+    };
+    try {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: ProductFillImage(
+              imageUrl:
+                  'https://merchant.example.test/photo?signature=test-only-marker',
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 13));
+      await tester.pump(const Duration(seconds: 13));
+      await tester.pumpWidget(const SizedBox());
+    } finally {
+      debugPrint = previous;
+    }
+    expect(logs.join(), contains('ProductFillImage failure='));
+    expect(logs.join(), isNot(contains('merchant.example.test')));
+    expect(logs.join(), isNot(contains('test-only-marker')));
+    expect(tester.takeException(), isNull);
+  });
+
   for (final size in [
     const Size(76, 96),
     const Size(64, 64),

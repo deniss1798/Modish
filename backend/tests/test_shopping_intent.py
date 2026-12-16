@@ -135,6 +135,22 @@ class ShoppingIntentTests(unittest.TestCase):
         results = intents.intent_response(self.db, self.user, self.create(), remember=True)
         self.assertEqual(len(results['products']), 1)
 
+    def test_coverage_counts_each_size_once_at_its_lowest_available_price(self):
+        from app.services.catalog.coverage import coverage_report
+        original = self.product(available_sizes=['46'], price=14000)
+        self.product(image_url=original.image_url, available_sizes=['48'], price=9000)
+        self.product(image_url=original.image_url, available_sizes=['46'], price=4000)
+        self.product(source='shoppinglive', category='обувь', title='Лоферы', brand='Caprice',
+                     available_sizes=['38'], feed_raw_json={})
+        report = coverage_report(self.db, checked_at=datetime.now(timezone.utc))
+        self.assertEqual(report['totals']['distinct'], 1)
+        self.assertEqual(report['totals']['duplicates'], 2)
+        self.assertEqual(report['unconfirmed_rows'],
+                         [{'category': 'обувь', 'source': 'shoppinglive', 'count': 1}])
+        self.assertEqual([(c['size'], c['budget_max'], c['count']) for c in report['cells']],
+                         [('46', 5000, 1), ('46', 10000, 1), ('46', 25000, 1),
+                          ('48', 5000, 0), ('48', 10000, 1), ('48', 25000, 1)])
+
     def test_learn_from_archived_brand_evidence_without_selling_it(self):
         from app.services.explicit_preferences import update_manual
         from app.services.mie_scoring import load_user_taste_feature_map

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 
 from sqlalchemy import func, select
 
@@ -141,6 +142,58 @@ def discovery_product_to_api(product):
       'size_notice': SIZE_NOTICE}
 
 
+def _shoe_variant_key(p):
+  # Sharing a photo, URL, group or vendor code alone is not evidence that
+  # two offers describe the same colourway at the same price.
+  if (p.source != 'shoppinglive' or p.category != 'обувь' or not p.original_url
+      or not p.original_url.strip() or not p.brand.strip() or not p.title.strip()
+      or not isinstance(p.colors, list) or not all(isinstance(c, str) for c in p.colors)):
+    return None
+  return (p.source_id, p.source, p.brand, p.title, p.original_url, p.image_url,
+          p.price, p.currency, tuple(p.colors), p.color_original, p.gender_target,
+          p.category, p.group_id, p.vendor_code)
+
+
+def _unverified_shoe_labels(p):
+  sizes = resolve_product_sizes(p)
+  if not sizes or any(s.reason != 'size_system_unknown' or s.availability != 'available'
+                      or not re.fullmatch(r'[0-9]{1,2}(?:[.,]5)?', s.raw_size) for s in sizes):
+    return set()
+  return {s.raw_size.replace('.', ',') for s in sizes}
+
+
+def _discovery_cards(db, products, scope, rules, now, hidden_keys):
+  """Offer labels for comparison only. Never change stock or fit on the SKU."""
+  cards = [discovery_product_to_api(p) for p in products]
+  groups = {}
+  images = set()
+  for product, card in zip(products, cards):
+    key = _shoe_variant_key(product)
+    if key is not None and product_role(product) == 'shoes':
+      labels = _unverified_shoe_labels(product)
+      if labels:
+        groups[key] = (card, labels)
+        images.add(product.image_url)
+  if not groups:
+    return cards
+  # One lookup for a page (or detail), even when offers straddle page boundaries.
+  query = select(Product).where(Product.source == 'shoppinglive', Product.category == 'обувь',
+      Product.image_url.in_(images), *available_product_conditions(checked_at=now))
+  with db.scalars(query.execution_options(yield_per=BATCH_SIZE)) as rows:
+    for offer in rows:
+      group = groups.get(_shoe_variant_key(offer))
+      if group is None or group[0]['id'] == offer.id:
+        continue
+      if (not product_identity_keys(offer).isdisjoint(hidden_keys)
+          or not _allowed(offer, scope, rules, now, category='shoes')):
+        continue
+      group[1].update(_unverified_shoe_labels(offer))
+  for card, labels in groups.values():
+    if len(labels) > 1:
+      card['catalogue_size_labels'] = sorted(labels, key=lambda s: float(s.replace(',', '.')))
+  return cards
+
+
 def _fingerprint(user, scope, category, q, source, minimum, maximum, hidden):
   values = {'user': user.id, 'gender': scope.gender_target,
       'category': category, 'q': q, 'source': source, 'min': minimum,
@@ -202,7 +255,8 @@ def catalogue_page(db, user, *, category=None, q=None, source=None,
   if q:
     query = query.where(*search_conditions(q))
   rules = load_rules_by_source_id(db)
-  seen = _hidden_keys(db, hidden)
+  hidden_keys = _hidden_keys(db, hidden)
+  seen = hidden_keys.copy()
   products = []
   cursor_valid = after is None
   last_id = None
@@ -230,11 +284,12 @@ def catalogue_page(db, user, *, category=None, q=None, source=None,
       if len(products) == limit:
         has_more = True
         break
-      products.append(discovery_product_to_api(product))
+      products.append(product)
       last_id = product.id
   if not cursor_valid:
     raise DiscoveryError('Страница каталога изменилась. Обновите каталог.')
-  return {'products': products, 'next_cursor': _cursor(last_id, fingerprint) if has_more else None,
+  cards = _discovery_cards(db, products, scope, rules, now, hidden_keys)
+  return {'products': cards, 'next_cursor': _cursor(last_id, fingerprint) if has_more else None,
       'has_more': has_more, 'size_verification': 'not_verified',
       'mode': 'catalogue_discovery', 'personalized': False,
       'scope': {'gender_target': scope.gender_target, 'gender_basis': scope.gender_basis,
@@ -245,9 +300,11 @@ def catalogue_detail(db, user, product_id):
   scope = _scope(db, user)
   now = datetime.now(timezone.utc)
   product = db.get(Product, product_id)
-  if product is None or not _allowed(product, scope, load_rules_by_source_id(db), now):
+  rules = load_rules_by_source_id(db)
+  if product is None or not _allowed(product, scope, rules, now):
     raise DiscoveryError('Товар временно недоступен', status=404)
   hidden = _hidden(db, user, now)
-  if product.id in hidden or product_identity_keys(product) & _hidden_keys(db, hidden):
+  hidden_keys = _hidden_keys(db, hidden)
+  if product.id in hidden or product_identity_keys(product) & hidden_keys:
     raise DiscoveryError('Товар временно недоступен', status=404)
-  return discovery_product_to_api(product)
+  return _discovery_cards(db, [product], scope, rules, now, hidden_keys)[0]

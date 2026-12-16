@@ -1,6 +1,20 @@
 import '../../core/network/api_client.dart';
 import '../products/models.dart';
 
+/// Only known response codes produce copy. Never display arbitrary headers.
+String? feedEmptyMessage(String? reason) => switch (reason) {
+  'price_conflict' => 'Выбранные цены выходят за пределы бюджета подборки.',
+  'size_unconfirmed' =>
+    'Для подходящих вещей не удалось подтвердить ваш размер в наличии.',
+  'filters' => 'Нет вещей вашего размера, которые подходят под все фильтры.',
+  'occasion' => 'Среди подходящих вещей нет вариантов для этого случая.',
+  'no_new_items' =>
+    'Новых вариантов пока нет. Повторы и скрытые вещи не показываем.',
+  'constraints' =>
+    'Сейчас нет новых вещей, которые подходят по размеру, цене и условиям подборки.',
+  _ => null,
+};
+
 /// A request owns its selections; later edits in a filter sheet cannot change it.
 class FeedQuery {
   FeedQuery({
@@ -24,6 +38,7 @@ class FeedQuery {
   Future<List<FeedCard>> fetch(
     ApiClient api, {
     required Iterable<String> excludeIds,
+    void Function(String reason)? onEmpty,
   }) async {
     final rows = await api.productFeed(
       limit: 30,
@@ -34,6 +49,7 @@ class FeedQuery {
       sizes: sizes,
       colors: colors,
       excludeIds: excludeIds.toSet().toList(),
+      onEmpty: onEmpty,
     );
     return rows.map(FeedCard.fromApi).toList();
   }

@@ -65,6 +65,38 @@ Future<void> _screen(WidgetTester tester, Widget child) async {
 }
 
 void main() {
+  test(
+    'Late diagnostics cannot replace a newer query or become arbitrary UI copy',
+    () async {
+      final api = _CatalogApi()
+        ..status = 'ready'
+        ..emptyFeedReason = 'size_unconfirmed';
+      final controller = _controller(api);
+      addTearDown(controller.dispose);
+      final pending = Completer<List<Map<String, dynamic>>>();
+      api.nextFeed = pending;
+      final first = controller.applyFeedFilters(categories: ['shoes']);
+      await Future<void>.delayed(Duration.zero);
+      expect(api.feedCalls, 1);
+      api.emptyFeedReason = 'price_conflict';
+      await controller.applyFeedFilters(minPrice: 20000);
+      pending.complete([]);
+      await first;
+      expect(controller.personalFeedEmptyMessage, contains('бюджета'));
+      api.emptyFeedReason = 'some untrusted text';
+      await controller.applyFeedFilters();
+      expect(controller.personalFeedEmptyMessage, isNull);
+      api.emptyFeedReason = 'size_unconfirmed';
+      await controller.refreshFeedFromUser();
+      expect(controller.personalFeedEmptyMessage, contains('размер'));
+      api.rows = [
+        {'product': product('new')},
+      ];
+      await controller.refreshFeedFromUser();
+      expect(controller.personalFeedEmptyMessage, isNull);
+    },
+  );
+
   test('Global diagnostics cannot promise a personal match', () {
     expect(
       CatalogAvailability.fromApi(_status('ready')),

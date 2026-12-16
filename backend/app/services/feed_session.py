@@ -18,6 +18,7 @@ from .activation_policy import product_ok
 from .activation_service import require_warm_feed
 from .catalog.rule_filters import product_passes_source_rules
 from .feed_delivery import serialize_feed_delivery
+from .feed_diagnostics import FeedDiagnostics
 from .product_eligibility import evaluate_eligibility
 from .profile_repository import ensure_style_profile, ensure_taste_profile
 from .product_identity import product_identity_keys
@@ -56,6 +57,7 @@ class FeedProposal:
     candidate_ids: tuple[str, ...]
     excluded_ids: tuple[str, ...]
     excluded_identity_signature: str
+    empty_reason: str | None
 
 
 def _exclusions(db, user_id, requested, as_of):
@@ -109,8 +111,9 @@ def _prepare(sessions, user_id, *, limit, source, scenario, filters, exclude_ids
             with db.execute(_identity_projection(excluded_ids)) as identities:
                 for row in identities:
                     excluded_keys.update(product_identity_keys(row))
+        diagnostics = FeedDiagnostics()
         scored = generate_feed(db, user, limit=limit, source=source, scenario=scenario,
-            filters=filters, exclude_product_ids=excluded_ids, read_only=True)
+            filters=filters, exclude_product_ids=excluded_ids, read_only=True, diagnostics=diagnostics)
         finalists = tuple(FeedFinalist(row.product.id, row.product.source_id, _product_evidence(row.product),
             row.final_score, tuple(row.breakdown.items()), row.reason, tuple(row.reasons),
             tuple(row.candidate_sources), row.algorithm_version, row.ranking_algorithm)
@@ -121,7 +124,8 @@ def _prepare(sessions, user_id, *, limit, source, scenario, filters, exclude_ids
         # exclusion IDs remain complete, including for an empty result.
         return FeedProposal(revision, signature, activation, finalists,
             tuple(db.info.get('prepared_feed_candidate_ids', ()))[:400],
-            tuple(sorted(excluded_ids)), _identity_signature(excluded_keys))
+            tuple(sorted(excluded_ids)), _identity_signature(excluded_keys),
+            None if finalists else diagnostics.empty_reason())
 
 
 def _publish(sessions, user_id, proposal, *, source, scenario, filters):
@@ -160,7 +164,8 @@ def _publish(sessions, user_id, proposal, *, source, scenario, filters):
         return response
 
 
-def build_feed_response(bind, user_id, *, limit=30, source=None, scenario='daily', filters=None, exclude_ids=()):
+def build_feed_response(bind, user_id, *, limit=30, source=None, scenario='daily', filters=None,
+                        exclude_ids=(), on_empty=None):
     sessions = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)
     try:
         _initialize(sessions, user_id)
@@ -172,7 +177,10 @@ def build_feed_response(bind, user_id, *, limit=30, source=None, scenario='daily
             proposal = _prepare(sessions, user_id, limit=limit, source=source, scenario=scenario,
                 filters=filters, exclude_ids=tuple(exclude_ids or ()))
             preparing = False
-            return _publish(sessions, user_id, proposal, source=source, scenario=scenario, filters=filters)
+            result = _publish(sessions, user_id, proposal, source=source, scenario=scenario, filters=filters)
+            if not result and proposal.empty_reason and on_empty is not None:
+                on_empty(proposal.empty_reason)
+            return result
         except RecommendationSnapshotChanged:
             pass
         except RecommendationRankingTimeout as error:

@@ -332,6 +332,11 @@ class AppController extends ChangeNotifier {
 
   /// Ошибка последней загрузки `/feed` (сеть, 401, сервер).
   String? productFeedError;
+  String? _feedEmptyReason;
+  String? get personalFeedEmptyMessage =>
+      productFeed.isEmpty && productFeedError == null
+      ? feedEmptyMessage(_feedEmptyReason)
+      : null;
 
   List<Map<String, dynamic>> savedProductRows = [];
   List<Map<String, dynamic>> outfits = [];
@@ -928,6 +933,7 @@ class AppController extends ChangeNotifier {
     );
     _feedRequestGeneration++;
     productFeed = [];
+    _feedEmptyReason = null;
     await refreshFeedFromUser();
   }
 
@@ -1040,6 +1046,7 @@ class AppController extends ChangeNotifier {
     }
     if (productFeed.isEmpty) {
       return catalogAvailability.message ??
+          personalFeedEmptyMessage ??
           'Сейчас нет подходящих вещей. Параметры подборки сохранены.';
     }
     return null;
@@ -1071,7 +1078,12 @@ class AppController extends ChangeNotifier {
         ..._dismissedProductIds.toList().reversed.take(90),
         ...productFeed.map((card) => card.product.id).take(30),
       };
-      final rows = await _feedQuery.fetch(api, excludeIds: excluded);
+      String? reason;
+      final rows = await _feedQuery.fetch(
+        api,
+        excludeIds: excluded,
+        onEmpty: (value) => reason = value,
+      );
       if (generation != _feedRequestGeneration) return;
       // Merge at response time: swipes during a slow request stay dismissed,
       // while the current card and the remaining queue retain their position.
@@ -1080,6 +1092,11 @@ class AppController extends ChangeNotifier {
         ...rows,
       ], dismissedKeys: _dismissedProductKeys);
       productFeedError = null;
+      _feedEmptyReason = productFeed.isNotEmpty
+          ? null
+          : rows.isNotEmpty
+          ? 'no_new_items'
+          : reason;
       if (rows.isNotEmpty) {
         _rememberCatalogAvailability(CatalogAvailability.ready);
       }
@@ -1088,6 +1105,7 @@ class AppController extends ChangeNotifier {
       }
     } catch (e) {
       if (generation != _feedRequestGeneration) return;
+      _feedEmptyReason = null;
       productFeedError = ApiClient.formatError(e);
     }
   }
@@ -1393,6 +1411,7 @@ class AppController extends ChangeNotifier {
     savedRows = [];
     productFeed = [];
     productFeedError = null;
+    _feedEmptyReason = null;
     savedProductRows = [];
     outfits = [];
     savedOutfits = [];
@@ -1612,6 +1631,7 @@ class AppController extends ChangeNotifier {
       shoppingTask.clear();
       _feedRequestGeneration++;
       productFeed = [];
+      _feedEmptyReason = null;
       await refreshRemoteData();
     });
   }
@@ -1632,6 +1652,7 @@ class AppController extends ChangeNotifier {
       shoppingTask.clear();
       _feedRequestGeneration++;
       productFeed = [];
+      _feedEmptyReason = null;
       await refreshRemoteData();
     });
     return accepted && _isCurrentSession(generation);

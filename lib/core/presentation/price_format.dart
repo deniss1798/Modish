@@ -6,3 +6,9 @@ String formatPriceAmount(num amount) {
       ? fixed.substring(0, fixed.length - 3)
       : fixed.replaceFirst('.', ',');
 }
+
+String formatProductPrice(num amount, String currency) {
+  final code = currency.trim().toUpperCase();
+  final symbol = code == 'RUB' || code == 'RUR' ? '₽' : code;
+  return '${formatPriceAmount(amount)} $symbol'.trimRight();
+}

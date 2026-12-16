@@ -10,6 +10,7 @@ import 'app_regressions_test.dart' show FakeApi;
 
 class _CatalogueEntryApi extends FakeApi {
   final categories = <String?>[];
+  final prices = <(int?, int?)>[];
   @override
   Future<Map<String, dynamic>> catalogueDiscovery({
     int limit = 20,
@@ -21,6 +22,7 @@ class _CatalogueEntryApi extends FakeApi {
     String? cursor,
   }) async {
     categories.add(category);
+    prices.add((minPrice, maxPrice));
     return {
       'mode': 'catalogue_discovery',
       'personalized': false,
@@ -78,6 +80,42 @@ Future<void> _acceptCatalogue(
 }
 
 void main() {
+  testWidgets(
+    'A size gap keeps the category and prices through explicit browsing',
+    (tester) async {
+      final api = _CatalogueEntryApi()..emptyFeedReason = 'size_unconfirmed';
+      final controller = AppController(apiClient: api)
+        ..token = 'fixture'
+        ..stage = AppStage.home
+        ..activationStatus = {
+          'recommendation_features': ['catalogue_discovery_v1'],
+        };
+      await controller.applyFeedFilters(
+        categories: ['shoes'],
+        minPrice: 1000,
+        maxPrice: 7500,
+      );
+      await _phone(tester, FeedScreen(controller: controller));
+      expect(
+        find.textContaining('не удалось подтвердить ваш размер'),
+        findsOneWidget,
+      );
+      final entry = find.byKey(const ValueKey('empty-feed-open-catalogue'));
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.text('От 1000 до 7500 ₽ за вещь'), findsOneWidget);
+      await _acceptCatalogue(tester, api);
+      expect(api.categories, ['shoes']);
+      expect(api.prices, [(1000, 7500)]);
+      expect(controller.feedMaxPrice, 7500);
+      expect(controller.feedFilterCategories, ['shoes']);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
+
   testWidgets('Legacy API hides catalogue entry in an empty feed', (
     tester,
   ) async {

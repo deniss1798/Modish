@@ -136,7 +136,7 @@ void main() {
     final api = _DetailApi()..latest['price'] = 5000.01;
     final controller = await _showDetail(tester, api);
     _expectNoExplanations();
-    expect(find.text('5000,01 RUB'), findsOneWidget);
+    expect(find.text('5000,01 ₽'), findsOneWidget);
     await _disposeDetail(tester, controller);
   });
 
@@ -146,7 +146,7 @@ void main() {
     final api = _DetailApi()..latest['price'] = 5000.0;
     final controller = await _showDetail(tester, api);
     _expectReasonsRetained();
-    expect(find.text('5000 RUB'), findsOneWidget);
+    expect(find.text('5000 ₽'), findsOneWidget);
     await _disposeDetail(tester, controller);
   });
 

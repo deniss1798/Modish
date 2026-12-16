@@ -128,9 +128,6 @@ class ApiClient {
         },
       ),
     );
-    if (kDebugMode) {
-      debugPrint('Modish API baseUrl: ${_dio.options.baseUrl}');
-    }
   }
 
   static Dio _configuredTransport(Dio? supplied, bool enforceRelease) {
@@ -685,6 +682,7 @@ class ApiClient {
     List<String> sizes = const [],
     List<String> colors = const [],
     List<String> excludeIds = const [],
+    void Function(String reason)? onEmpty,
   }) async {
     final queryParameters = <String, dynamic>{
       'limit': limit,
@@ -708,6 +706,10 @@ class ApiClient {
     );
 
     final list = (response.data as List).cast<Map<String, dynamic>>();
+    if (list.isEmpty) {
+      final reasons = response.headers['x-modish-feed-empty'];
+      if (reasons != null && reasons.length == 1) onEmpty?.call(reasons.single);
+    }
     return list;
   }
 

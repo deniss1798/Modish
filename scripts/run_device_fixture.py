@@ -195,28 +195,29 @@ def _catalogue_fields():
                 'is_deleted_from_feed': 0,
                 'last_seen_in_feed_at': now,
             }
-    yield {
-        'id': UNKNOWN_SHOE_ID,
-        'external_id': UNKNOWN_SHOE_ID,
-        'source': 'baon',
+    pair = {
+        'source': 'shoppinglive',
         'title': 'Лоферы размер уточните',
         'category': 'обувь',
         'brand': 'Device fixture unknown size',
-        'price': Decimal('900'),
+        'price': Decimal('1900'),
         'currency': 'RUB',
         'gender_target': 'womenswear',
         'colors': ['black'],
         'style_tags': ['casual', 'minimalism'],
-        'available_sizes': ['38'],
         'feed_raw_json': {},
         'image_url': f'https://baon.ru/images/{UNKNOWN_SHOE_ID}.jpg',
         'product_url': f'https://baon.ru/products/{UNKNOWN_SHOE_ID}',
+        'original_url': f'https://baon.ru/products/{UNKNOWN_SHOE_ID}',
         'is_active': 1,
         'is_available': 1,
         'availability_status': 'in_stock',
         'is_deleted_from_feed': 0,
         'last_seen_in_feed_at': now,
     }
+    for label in ('38', '37.5', '39'):
+        pid = UNKNOWN_SHOE_ID if label == '38' else f'{UNKNOWN_SHOE_ID}-{label}'
+        yield {**pair, 'id': pid, 'external_id': pid, 'available_sizes': [label]}
 
 
 def create_fixture_app():
@@ -290,7 +291,7 @@ def create_fixture_app():
         'run_id': run_id,
         'version': API_VERSION,
         'known_size_products': 64,
-        'unknown_size_products': 1,
+        'unknown_size_products': len(fields) - 64,
         'categories': {code: 8 for code, *_ in _CATEGORIES},
         'host': FIXTURE_HOST,
         'port': FIXTURE_PORT,

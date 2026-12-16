@@ -308,6 +308,7 @@ def generate_feed(
   max_to_score: int = 700,
   filters: CatalogFilters | None = None,
   read_only: bool = False,
+  diagnostics=None,
 ) -> list[ScoredProduct]:
   from .product_identity import product_identity_keys
 
@@ -326,7 +327,7 @@ def generate_feed(
     from .activation_service import personalized_feed
     return personalized_feed(db, user, activation, limit=limit,
         exclude_ids=exclude_product_ids or (), filters=filters, source=source, scenario=scenario,
-        publish=not read_only)
+        publish=not read_only, diagnostics=diagnostics)
 
   exclude_product_ids = expand_product_exclusions(db, exclude_product_ids)
   excluded_keys: set[str] = set()
