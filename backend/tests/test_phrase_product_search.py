@@ -16,11 +16,6 @@ class PhraseProductSearchTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine('sqlite:///:memory:')
         self.addCleanup(self.engine.dispose)
-        # PostgreSQL lower() handles Cyrillic in production. SQLite's built-in
-        # lower() is ASCII-only; keep this isolated adapter equivalent here.
-        with self.engine.connect() as connection:
-            connection.connection.driver_connection.create_function('lower', 1,
-                lambda value: value.lower() if isinstance(value, str) else value)
         Base.metadata.create_all(self.engine)
         self.db = Session(self.engine)
         self.addCleanup(self.db.close)
@@ -38,6 +33,11 @@ class PhraseProductSearchTests(unittest.TestCase):
 
     def find(self, phrase):
         return set(self.db.scalars(select(Product.id).where(*search_conditions(phrase))))
+
+    def test_capitalized_shoes_found_without_custom_test_adapter(self):
+        shoe = self.product(title='Лоферы женские кожаные')
+        self.product(title='Сандалии женские')
+        self.assertEqual(self.find('лоферы'), {shoe.id})
 
     def test_blue_pumps_match_plural_and_genitive_but_not_other_shoes(self):
         good = self.product(title='Туфли синие')

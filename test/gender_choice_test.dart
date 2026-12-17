@@ -101,43 +101,45 @@ void main() {
     });
   }
 
-  testWidgets('Activation requires a real tap and submits that choice', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(500, 1800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final api = _GenderApi();
-    final c = AppController(apiClient: api)
-      ..activationStatus = {
-        'age_group': '25-34',
-        'clothing_size': 'M',
-        'shoe_size': '38',
-        'height': 170,
-        'style_preferences': ['casual', 'minimalism'],
-        'price_segment': 'mass',
-      };
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: OnboardingV2Screen(controller: c)),
-      ),
-    );
-    final choice = find.byKey(const ValueKey('onboarding-gender-womenswear'));
-    final button = find.widgetWithText(PrimaryButton, 'Настроить мой вкус');
-    expect(tester.widget<ChoiceChip>(choice).selected, isFalse);
-    expect(tester.widget<PrimaryButton>(button).onPressed, isNull);
-    expect(api.chosen, isEmpty);
-    await tester.tap(choice);
-    await tester.pump();
-    expect(tester.widget<PrimaryButton>(button).onPressed, isNotNull);
-    await tester.ensureVisible(button);
-    await tester.tap(button);
-    await tester.pumpAndSettle();
-    expect(api.chosen, ['womenswear']);
-    expect(c.activationStatus['gender_target'], 'womenswear');
-    expect(c.styleTarget, 'womenswear');
-    await tester.pumpWidget(const SizedBox());
-    c.dispose();
-  });
+  testWidgets(
+    'Women’s collection defaults only on activation and submits with the form',
+    (tester) async {
+      tester.view.physicalSize = const Size(500, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = _GenderApi();
+      final c = AppController(apiClient: api)
+        ..activationStatus = {
+          'age_group': '25-34',
+          'clothing_size': 'M',
+          'shoe_size': '38',
+          'height': 170,
+          'style_preferences': ['casual', 'minimalism'],
+          'price_segment': 'mass',
+        };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: OnboardingV2Screen(controller: c)),
+        ),
+      );
+      final choice = find.byKey(const ValueKey('onboarding-gender-womenswear'));
+      final button = find.widgetWithText(
+        PrimaryButton,
+        'Подобрать женские образы',
+      );
+      expect(choice, findsNothing);
+      expect(find.text('Жакет и прямые джинсы'), findsOneWidget);
+      expect(api.chosen, isEmpty);
+      expect(tester.widget<PrimaryButton>(button).onPressed, isNotNull);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(api.chosen, ['womenswear']);
+      expect(c.activationStatus['gender_target'], 'womenswear');
+      expect(c.styleTarget, 'womenswear');
+      await tester.pumpWidget(const SizedBox());
+      c.dispose();
+    },
+  );
 }

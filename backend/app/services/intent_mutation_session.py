@@ -138,7 +138,8 @@ def _replace_plan(db, intent, fit, *, outfit_id, slot, pin=False):
         *(product.id for key, product in products.items() if key not in locked)]))
     if len(excluded) > 200:
         raise service.IntentError('Начните новый запрос, чтобы продолжить подбор')
-    proposed = {**context, 'replacement': {'locked': locked, 'excluded_ids': excluded}}
+    proposed = {**context, 'replacement': {'locked': locked, 'excluded_ids': excluded,
+        'require_shoes': 'shoes' in products}}
     return MutationPlan(intent.id, intent.version, _json(intent.constraints_json), _json(context),
         _json(spec.model_dump()), _json(proposed), 'pin' if pin else 'replace', outfit_id, slot,
         tuple(sorted(selected['items'].items())), tuple(sorted(locked.items())),
@@ -285,15 +286,16 @@ def _rank(db, user, plan, spec, excluded_ids, stats, evidence):
                 products.append(ItemFinalist(product.id, tuple(row['reasons'])))
         else:
             locked = {slot: db.get(Product, product_id) for slot, product_id in plan.locked_items}
+            replacement = json.loads(plan.context).get('replacement') or {}
             if not plan.locked_items:
                 # Text refinement preserves the existing replacement locks.
-                replacement = json.loads(plan.context).get('replacement') or {}
                 locked = {slot: db.get(Product, product_id) for slot, product_id in replacement.get('locked', {}).items()}
                 for product_id in replacement.get('locked', {}).values():
                     evidence[product_id] = _evidence(db.get(Product, product_id), product_id)
             rows = ([] if any(product is None for product in locked.values()) else
                 build_intent_outfits(db, user, spec, intent_id=plan.intent_id, version=plan.base_version + 1,
-                    locked=locked, excluded_ids=excluded_ids, stats=stats))
+                    locked=locked, excluded_ids=excluded_ids, stats=stats,
+                    require_shoes=replacement.get('require_shoes', False)))
             if plan.action in {'replace', 'pin'} and not rows:
                 raise service.IntentError(NO_REPLACEMENT_MESSAGE)
             for row in rows:

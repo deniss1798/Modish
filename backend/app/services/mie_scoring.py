@@ -212,7 +212,7 @@ def compute_taste_score(
   known_weighted = 0.0
   known_weight = 0.0
   possible_weight = 0.0
-  strongest_positive = 0.0
+  liked_brand = False
   strongest_negative = 0.0
   for feature_type, values in features.items():
     tw = type_weights.get(feature_type, 0.2) / max(1, len(values))
@@ -227,7 +227,8 @@ def compute_taste_score(
       contribution = _clamp01(conf) * _clamp01(abs(pref)) * (1 if pref >= 0 else -1)
       known_weighted += tw * contribution
       known_weight += tw
-      strongest_positive = max(strongest_positive, contribution)
+      if feature_type == 'brand' and contribution > .2:
+        liked_brand = True
       strongest_negative = min(strongest_negative, contribution)
 
   # Legacy TasteProfile weights stay as a low-confidence fallback until MIE v4 fully owns ranking.
@@ -257,6 +258,8 @@ def compute_taste_score(
         if evidence else _legacy_weight(taste.brand_weights, brand))
     if weight == 0:
       continue
+    if weight > 0 and evidence and evidence.get('positive', 0) >= 3:
+      liked_brand = True
     legacy_weighted += 0.7 * _clamp01(abs(weight) / 12.0) * (1 if weight >= 0 else -1)
     legacy_total += 0.7
 
@@ -275,8 +278,8 @@ def compute_taste_score(
   score = _clamp01(0.5 + combined * 0.5 * trust + category_price_adjustment(product, getattr(taste, 'behavior_snapshot', {})))
 
   reasons: list[str] = []
-  if strongest_positive > 0.2 or legacy_normalized > 0.2:
-    reasons.append("Похожий вкус вы уже выбирали")
+  if liked_brand and product.brand:
+    reasons.append(f'Вам нравились вещи {product.brand}')
   if strongest_negative < -0.2 or legacy_normalized < -0.2:
     reasons.append("Есть признаки, которые вам нравятся меньше")
   return score, reasons, {

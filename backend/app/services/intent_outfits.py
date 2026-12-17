@@ -10,6 +10,8 @@ from ..money import as_rubles, json_rubles
 from ..catalog_normalize import normalize_category
 from ..schemas.api_product import product_to_api
 from .catalog.stock_freshness import available_product_conditions
+from .catalog.size_resolver import may_match_flat_size
+from .fit_size_profile import requested_size_for_product
 from .garment_roles import product_role
 from .intent_eligibility import intent_facts, intent_product_problem, intent_commerce_problem, constraint_problem
 from .mie_scoring import load_user_taste_feature_map
@@ -19,9 +21,20 @@ from .recommendation_context import context_for
 from .outfit_quality import pair_compatible, outfit_compatible
 from .product_identity import product_identity_keys
 from .recommendation_budget import check_ranking_budget
-from .outfit_policy import MAX_RECOMMENDED_OUTFITS, requested_outfit_count
+from .outfit_policy import (CLOTHING_BASE_SLOTS, MAX_RECOMMENDED_OUTFITS,
+    outfit_completeness, requested_outfit_count)
 
 SLOT_OPTIONS = (('top', 'bottom', 'shoes'), ('one_piece', 'shoes'))
+
+
+def composition_options(spec):
+    # An explicit request for footwear (including heel restrictions) must
+    # never be satisfied by silently dropping that part of the request.
+    if ('обувь' in spec.requested_categories or any(
+            {'heel', 'footwear_type'} & constraints.keys()
+            for constraints in (spec.required_features, spec.excluded_features))):
+        return SLOT_OPTIONS
+    return SLOT_OPTIONS + CLOTHING_BASE_SLOTS
 
 
 def styling_adjustment(a, b):
@@ -50,7 +63,7 @@ def styling_adjustment(a, b):
 
 
 def outfit_problem(products, fit, spec):
-    if set(products) not in [set(option) for option in SLOT_OPTIONS]:
+    if set(products) not in [set(option) for option in composition_options(spec)]:
         return 'incomplete_outfit'
     if any(product_role(p) != slot or intent_product_problem(p, fit, spec) for slot, p in products.items()):
         return 'ineligible_product'
@@ -66,7 +79,6 @@ def outfit_problem(products, fit, spec):
 
 
 def serialize_outfit(products, fit, spec, *, intent_id, version):
-    from .fit_size_profile import requested_size_for_product
     from .catalog.size_resolver import resolve_size, resolve_product_sizes
     from .personal_size_gate import evaluate_personal_size
     size_matches = {}
@@ -89,17 +101,18 @@ def serialize_outfit(products, fit, spec, *, intent_id, version):
     maximum = min(fit.budget_max, spec.budget_max or fit.budget_max)
     confirmed = bool(products) and len(size_matches) == len(products)
     size_reason = 'Размеры указаны в наличии. ' if confirmed else ''
-    return {'id': str(uuid5(NAMESPACE_URL, key)), 'items': items,
+    subject = 'Весь комплект' if 'shoes' in items else 'Основа образа'
+    return {'id': str(uuid5(NAMESPACE_URL, key)), 'items': items, **outfit_completeness(items),
         'products': {slot: product_to_api(p) for slot, p in products.items()},
         'size_matches': size_matches,
         'total_price': json_rubles(sum((as_rubles(p.price) for p in products.values()), as_rubles(0))), 'style_direction': spec.occasion or 'daily',
-        'reason': f'{size_reason}Весь комплект — до {maximum:,} ₽.'.replace(',', ' '),
+        'reason': f'{size_reason}{subject} — до {maximum:,} ₽.'.replace(',', ' '),
         'confidence': {'fit': 'confirmed' if confirmed else 'unknown',
             'availability': 'feed_observed' if confirmed else 'unknown', 'compatibility': 'rule_based'},
         'is_saved': False}
 
 
-def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, excluded_ids=(), limit=MAX_RECOMMENDED_OUTFITS, stats=None):
+def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, excluded_ids=(), limit=MAX_RECOMMENDED_OUTFITS, stats=None, require_shoes=False):
     limit = requested_outfit_count(limit)
     profile, fit, taste = load_preferences(db, user)
     if not fit or fit.gender_target not in {'womenswear', 'menswear', 'unisex'} or not fit.budget_max:
@@ -126,17 +139,28 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
     conditions = [*base, *available_product_conditions(), Product.price > 0, Product.price <= maximum]
     if excluded_ids:
         conditions.append(Product.id.not_in(list(excluded_ids)))
-    # Inspect only sold-garment fields first. Do not load descriptions/raw feed
-    # blobs or rank clothing if a mandatory outfit role cannot be filled.
+    # Only reject unequivocal clothing size mismatches in the thin pass.
+    # A possible size is still checked against full merchant/stock evidence.
+    loaded = {item.id: item for item in db.identity_map.values() if isinstance(item, Product)}
     role_ids = {}
     for row in db.execute(select(Product.id, Product.title, Product.category,
-            Product.category_name, Product.subcategory).where(*conditions)
+            Product.category_name, Product.subcategory, Product.available_sizes).where(*conditions)
             .order_by(Product.id).execution_options(yield_per=500)):
         check_ranking_budget(db)
         slot = product_role(row)
-        if slot in {'top', 'bottom', 'one_piece', 'shoes'} and slot not in locked:
-            role_ids.setdefault(slot, []).append(row.id)
-    options = [slots for slots in SLOT_OPTIONS if set(locked) <= set(slots)
+        evidence = loaded.get(row.id, row)
+        if slot not in {'top', 'bottom', 'one_piece', 'shoes'} or slot in locked:
+            continue
+        if slot != 'shoes':
+            try:
+                size, system = requested_size_for_product(fit, evidence)
+                if not may_match_flat_size(evidence, size, requested_system=system):
+                    continue
+            except (AttributeError, TypeError, ValueError):
+                continue
+        role_ids.setdefault(slot, []).append(row.id)
+    compositions = SLOT_OPTIONS if require_shoes else composition_options(spec)
+    options = [slots for slots in compositions if set(locked) <= set(slots)
         and all(slot in locked or role_ids.get(slot) for slot in slots)]
     if not options:
         if 'shoes' not in locked and not role_ids.get('shoes'):
@@ -151,8 +175,7 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
         if seen & identities:
             return []
         seen.update(identities)
-    # Shoes are common to every supported composition. Probe that role first;
-    # if all fail exact admission, no other full product rows need loading.
+    # Probe footwear first to stop early when it is explicitly required.
     required = set().union(*map(set, options)) - set(locked)
     ordered_slots = sorted(required, key=lambda slot: (slot != 'shoes', len(role_ids[slot]), slot))
     for slot in ordered_slots:
@@ -160,7 +183,7 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
         for offset in range(0, len(ids), 200):
             # Preserve the thin scan's stable first-eligible identity policy;
             # an IN predicate alone does not guarantee hydration row order.
-            for product in db.scalars(select(Product).where(Product.id.in_(ids[offset:offset+200]))
+            for product in db.scalars(select(Product).where(*conditions, Product.id.in_(ids[offset:offset+200]))
                     .order_by(Product.id)):
                 check_ranking_budget(db)
                 # An import may change classification between the thin index
@@ -223,9 +246,10 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
     from .explicit_preferences import pair_bonus, pair_scores
     ratings = pair_scores(db, user.id)
     best = []
-    for slots in SLOT_OPTIONS:
-        if not set(locked) <= set(slots) or any(not pools.get(slot) for slot in slots):
-            continue
+    for slots in options:
+        # Exhaust both complete compositions before considering clothing.
+        if 'shoes' not in slots and best and 'shoes' in best[0][2]:
+            break
         for group in combinations(*(pools[slot] for slot in slots)):
             check_ranking_budget(db)
             total = sum(p.price for p in group)
@@ -249,7 +273,7 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
     result, previous_keys = [], []
     for _, _, products in sorted(best, key=lambda row: row[:2], reverse=True):
         keys = set().union(*(product_identity_keys(p) for p in products.values()))
-        if not locked and any(sum(bool(product_identity_keys(p) & old) for p in products.values()) > len(products) - 2 for old in previous_keys):
+        if not locked and any(sum(bool(product_identity_keys(p) & old) for p in products.values()) > max(0, len(products) - 2) for old in previous_keys):
             continue
         previous_keys.append(keys)
         result.append(serialize_outfit(products, fit, spec, intent_id=intent_id, version=version))

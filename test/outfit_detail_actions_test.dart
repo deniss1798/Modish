@@ -315,7 +315,9 @@ void main() {
     (tester) async {
       final api = _OutfitActionApi();
       await _showDetail(tester, api);
-      await tester.tap(find.widgetWithText(PrimaryButton, 'Купить всё'));
+      await tester.tap(
+        find.widgetWithText(PrimaryButton, 'Открыть вещи в магазинах'),
+      );
       await tester.pumpAndSettle();
       expect(api.merchantCalls, 1);
       expect(find.text(_merchantRetry), findsOneWidget);
@@ -329,7 +331,9 @@ void main() {
   ) async {
     final api = _OutfitActionApi()..priceChanged = true;
     await _showDetail(tester, api);
-    await tester.tap(find.widgetWithText(PrimaryButton, 'Купить всё'));
+    await tester.tap(
+      find.widgetWithText(PrimaryButton, 'Открыть вещи в магазинах'),
+    );
     await tester.pumpAndSettle();
     expect(api.merchantCalls, 1);
     expect(
@@ -344,7 +348,9 @@ void main() {
   ) async {
     final api = _OutfitActionApi();
     await _showDetail(tester, api, emptyProducts: true);
-    await tester.tap(find.widgetWithText(PrimaryButton, 'Купить всё'));
+    await tester.tap(
+      find.widgetWithText(PrimaryButton, 'Открыть вещи в магазинах'),
+    );
     await tester.pumpAndSettle();
     expect(api.merchantCalls, 0);
     expect(find.text(_merchantRetry), findsOneWidget);

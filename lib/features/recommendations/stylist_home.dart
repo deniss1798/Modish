@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../app.dart';
 import '../../core/presentation/price_format.dart';
@@ -7,6 +6,7 @@ import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/modish_widgets.dart';
 import '../../core/widgets/product_image.dart';
 import '../outfits/outfit_collage.dart';
+import '../outfits/outfits_screen.dart';
 import '../outfits/outfit_detail_screen.dart';
 import '../outfits/outfit_presentation.dart';
 import '../outfits/shoe_action.dart';
@@ -25,15 +25,8 @@ class StylistHome extends StatefulWidget {
 class _StylistHomeState extends State<StylistHome> {
   bool _swiping = false;
   AppController get c => widget.controller;
-  void _search([String? occasion]) {
-    if (occasion != null && !c.shoppingTask.busy) {
-      c.shoppingTask.clear();
-      unawaited(c.shoppingTask.submit('Образ $occasion'));
-    }
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => ShoppingTaskScreen(controller: c)),
-    );
-  }
+  void _search([String? occasion]) =>
+      ShoppingTaskScreen.start(context, c, occasion: occasion);
 
   @override
   Widget build(BuildContext context) {
@@ -71,7 +64,7 @@ class _StylistHomeState extends State<StylistHome> {
           EditorialHeading(
             'Для вас',
             trailing: IconButton(
-              tooltip: 'Ваш запрос',
+              tooltip: 'Поиск',
               onPressed: () => _search(),
               icon: const Icon(Icons.search),
             ),
@@ -82,15 +75,17 @@ class _StylistHomeState extends State<StylistHome> {
             child: Row(
               children: [
                 for (final item in const [
-                  ('На каждый день', 'на каждый день'),
-                  ('В офис', 'в офис'),
-                  ('На вечер', 'на вечер'),
+                  ('На каждый день', 'daily'),
+                  ('В офис', 'office'),
+                  ('На вечер', 'evening'),
                 ])
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ActionChip(
                       label: Text(item.$1),
-                      onPressed: () => _search(item.$2),
+                      onPressed: () => c.supportsIntentClothingBase
+                          ? _search(item.$1.toLowerCase())
+                          : OutfitsScreen.openScenario(context, c, item.$2),
                     ),
                   ),
               ],

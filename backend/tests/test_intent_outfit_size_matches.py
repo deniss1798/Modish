@@ -67,6 +67,30 @@ class IntentOutfitSizeMatchesTests(unittest.TestCase):
         self.assertEqual((outfit['size_matches']['one_piece']['normalized_size'],
             outfit['size_matches']['one_piece']['size_system']), ('44', 'EU'))
 
+    def test_unverified_pair_does_not_prevent_office_clothing_but_cannot_fulfil_shoe_requests(self):
+        products, _ = self._seed()
+        products['shoes'].feed_raw_json = {}
+        self.db.flush()
+        intent = self.create('Образ в офис')
+        result = intents.intent_response(self.db, self.user, intent, remember=True)
+        self.assertTrue(result['outfits'])
+        self.assertEqual(result['outfits'][0]['completeness'], 'clothing_base')
+        for text in ('Образ с обувью', 'Образ с лоферами', 'Образ без каблуков'):
+            with self.subTest(text=text):
+                spec = intents.parse_intent(text)
+                self.assertFalse(spec.unresolved)
+                self.assertEqual(intent_outfits.build_intent_outfits(self.db, self.user,
+                    spec, intent_id='shoe-required', version=1), [])
+
+    def test_replacing_the_only_eligible_shoe_cannot_downgrade_to_clothing(self):
+        self._seed()
+        intent, outfit = self._issue()
+        with self.assertRaises(intents.IntentError):
+            intents.replace_outfit_item(self.db, self.user, intent.id, outfit['id'],
+                expected_version=1, slot='shoes')
+        self.assertEqual(intent.version, 1)
+        self.assertEqual(intent.context_json['outfits'][0]['items'], outfit['items'])
+
     def test_invalid_size_evidence_never_reaches_outfit_serialization(self):
         products, _ = self._seed()
         shoe = products['shoes']
@@ -86,7 +110,7 @@ class IntentOutfitSizeMatchesTests(unittest.TestCase):
                 shoe.available_sizes_detailed = []
                 for key, value in changes.items(): setattr(shoe, key, value)
                 self.db.flush()
-                intent = self.create('Образ до 20000 без платья')
+                intent = self.create('Образ с обувью до 20000 без платья')
                 with patch.object(intent_outfits, 'serialize_outfit',
                         side_effect=AssertionError('Invalid outfit must not serialize')):
                     result = intents.intent_response(self.db, self.user, intent, remember=True)

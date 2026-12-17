@@ -345,6 +345,11 @@ class OutfitCoverageTests(unittest.TestCase):
                 self.assertEqual(wow['outfits'], [])
                 self.assertEqual(generated, [])
                 self.assertEqual(wow['message'], 'Пока нет подходящих образов. Попробуйте изменить предпочтения или посмотреть каталог.')
+            if defect in ('unknown_shoe_units', 'wrong_shoe_size'):
+                self.assert_outfits(intent['outfits'], intent=True, clothing_base=True)
+                self.assertIsNone(intent['message'])
+                self.assertEqual(intent['products'], [])
+                return
             self.assertEqual(intent['outfits'], [])
             self.assertEqual(intent['products'], [])
             # "ready" describes the parsed task, not catalogue availability.

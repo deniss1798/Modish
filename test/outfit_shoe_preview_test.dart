@@ -179,9 +179,11 @@ void main() {
           ),
         ),
       );
-      await _tap(t, find.text('Подобрать обувь'));
+      await _tap(t, find.textContaining('Подобрать обувь'));
       expect(api.calls, isEmpty);
       expect(find.text('Размер не проверен'), findsOneWidget);
+      await _tap(t, find.byKey(const ValueKey('catalogue-remember-consent')));
+      expect(api.calls, isEmpty);
       await _tap(t, find.byKey(accept));
       expect(api.calls.single, ('shoes', 'лоферы', 5800));
       expect(find.byKey(const ValueKey('pair-a')), findsOneWidget);
@@ -202,9 +204,8 @@ void main() {
       expect(look['products'].containsKey('shoes'), isFalse);
       expect(look['total_price'], 4200);
       api.unavailable = true;
-      await _tap(t, find.text('Подобрать обувь'));
-      expect(api.details, ['b']);
-      await _tap(t, find.byKey(accept));
+      await _tap(t, find.textContaining('Подобрать обувь'));
+      expect(find.byKey(accept), findsNothing);
       expect(api.details, ['b', 'b']);
       expect(find.byKey(const ValueKey('preview-b')), findsNothing);
       expect(
@@ -266,13 +267,13 @@ void main() {
         ),
       );
       await t.pumpWidget(card());
-      expect(find.text('Подобрать обувь'), findsNothing);
+      expect(find.textContaining('Подобрать обувь'), findsNothing);
       expect(find.textContaining('ЭСКИЗ'), findsNothing);
       look['products'].remove('shoes');
       c.fitProfile['budget_max'] = 4400;
       await t.pumpWidget(card());
-      expect(find.text('Подобрать обувь'), findsNothing);
-      expect(find.text('Бюджет образа уже исчерпан.'), findsOneWidget);
+      expect(find.textContaining('Подобрать обувь'), findsNothing);
+      expect(find.text('На обувь осталось меньше 300 ₽.'), findsOneWidget);
       expect(api.calls, isEmpty);
     },
   );

@@ -191,6 +191,10 @@ class AppController extends ChangeNotifier {
 
   /// Changes when an account is entered or left, never on access-token rotation.
   int get navigationSessionEpoch => _sessionGeneration;
+  int? _catalogueConsentEpoch;
+  bool get catalogueAccepted =>
+      _catalogueConsentEpoch == navigationSessionEpoch;
+  void acceptCatalogue() => _catalogueConsentEpoch = navigationSessionEpoch;
   bool _isCurrentSession(int generation) =>
       !_disposed && generation == _sessionGeneration;
   final _busyOperations = <Object>{};
@@ -288,6 +292,9 @@ class AppController extends ChangeNotifier {
   bool get supportsShoppingIntent =>
       (activationStatus['recommendation_features'] as List? ?? const [])
           .contains('shopping_intent_v1');
+  bool get supportsIntentClothingBase =>
+      (activationStatus['recommendation_features'] as List? ?? const [])
+          .contains('intent_clothing_base_v1');
   bool get supportsCatalogueDiscovery =>
       (activationStatus['recommendation_features'] as List? ?? const [])
           .contains('catalogue_discovery_v1');
@@ -912,6 +919,21 @@ class AppController extends ChangeNotifier {
     authRegisterMode = registerMode;
     stage = AppStage.auth;
     notifyListeners();
+  }
+
+  Future<void> limitFeedPrice(int limit) async {
+    if (limit < (feedMinPrice ?? 1) ||
+        (feedMaxPrice != null && limit >= feedMaxPrice!)) {
+      return;
+    }
+    await applyFeedFilters(
+      scenario: feedScenario,
+      minPrice: feedMinPrice,
+      maxPrice: limit,
+      sizes: feedFilterSizes,
+      colors: feedFilterColors,
+      categories: feedFilterCategories,
+    );
   }
 
   Future<void> applyFeedFilters({
@@ -1553,6 +1575,15 @@ class AppController extends ChangeNotifier {
       _dismissedProductIds.add(productId);
       _rememberDismissedProduct(productId, keys);
       productFeed.removeWhere((c) => c.product.identityKeys.any(keys.contains));
+      if (eventType == 'dislike' &&
+          meta?['reason'] == 'too_expensive' &&
+          swiped?.product.id == productId &&
+          tab == 0) {
+        final cheaper = productFeed.indexWhere(
+          (card) => card.product.price < swiped!.product.price,
+        );
+        if (cheaper > 0) productFeed.insert(0, productFeed.removeAt(cheaper));
+      }
       if (productFeed.length <= 8) unawaited(_refreshProductFeed());
       notifyListeners();
     }

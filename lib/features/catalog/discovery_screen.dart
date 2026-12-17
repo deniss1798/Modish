@@ -53,6 +53,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   bool _loading = false;
   bool _retryMore = false;
   bool _consented = false;
+  bool _rememberConsent = false;
   bool _sessionChanged = false;
   bool _cursorExpired = false;
   String? _error;
@@ -83,6 +84,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         : '';
     _sessionEpoch = widget.controller.navigationSessionEpoch;
     widget.controller.addListener(_onControllerChanged);
+    if (widget.controller.catalogueAccepted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _acceptConsent());
+    }
   }
 
   @override
@@ -140,6 +144,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       _invalidateConsent();
       return;
     }
+    if (_rememberConsent) widget.controller.acceptCatalogue();
     final selection = widget.shoeSelection;
     setState(() {
       _consented = true;
@@ -396,16 +401,23 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             const SizedBox(height: 12),
             Text(
               widget.shoeSelection == null
-                  ? 'В этом каталоге можно посмотреть товары магазинов. Мы не проверяли, подойдёт ли вам их размер.'
-                  : 'Сравните обувь из каталога с вещами из образа. Мы не проверяли, подойдёт ли вам размер пары.',
+                  ? 'В этом каталоге размер нужно сверить на сайте магазина.'
+                  : 'Здесь можно сравнить пары с одеждой. Размер обуви нужно сверить на сайте магазина.',
               style: AppTextStyles.bodyMuted,
+            ),
+            CheckboxListTile(
+              key: const ValueKey('catalogue-remember-consent'),
+              controlAffinity: ListTileControlAffinity.leading,
+              contentPadding: EdgeInsets.zero,
+              value: _rememberConsent,
+              title: const Text(
+                'Не напоминать до выхода из аккаунта',
+                style: AppTextStyles.body,
+              ),
+              onChanged: (value) =>
+                  setState(() => _rememberConsent = value == true),
             ),
             const SizedBox(height: 12),
-            const Text(
-              'Перед покупкой сверьте размер с таблицей на сайте магазина. Персональная лента и образы остаются отдельными подборками с проверкой размера.',
-              style: AppTextStyles.bodyMuted,
-            ),
-            const SizedBox(height: 24),
             SizedBox(
               width: double.infinity,
               child: FilledButton(
@@ -705,10 +717,32 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                                       .styles
                                                       .length >
                                                   1
-                                            ? 'В бюджете образа нет таких пар. Выберите другой фасон.'
-                                            : 'В бюджете образа пока нет подходящих пар.',
+                                            ? 'Подходящих пар этого фасона пока нет. Попробуйте другой фасон.'
+                                            : 'Подходящих пар этого фасона пока нет.',
                                         style: AppTextStyles.bodyMuted,
                                       ),
+                                      if (widget.shoeSelection != null &&
+                                          !_hasMore)
+                                        TextButton.icon(
+                                          icon: const Icon(
+                                            Icons.storefront_outlined,
+                                          ),
+                                          label: const Text(
+                                            'Вся обувь в этом бюджете',
+                                          ),
+                                          onPressed: () => Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (_) => DiscoveryScreen(
+                                                controller: widget.controller,
+                                                initialCategory: 'shoes',
+                                                maxPrice: widget
+                                                    .shoeSelection!
+                                                    .maxPrice,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
                                     ],
                                   ),
                                 ),

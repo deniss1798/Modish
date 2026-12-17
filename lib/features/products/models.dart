@@ -336,6 +336,17 @@ class FeedCard {
   final String reason;
   final List<String> reasons;
 
+  // Older APIs include the internal unit name in otherwise verified labels.
+  static String _displayReason(Object? reason) => '${reason ?? ''}'
+      .replaceAllMapped(
+        RegExp(r'Есть размер (\S+) (?:LETTER|WAIST)\b'),
+        (m) => 'Ваш размер ${m[1]}',
+      )
+      .replaceAllMapped(
+        RegExp(r'Размер (?:LETTER|WAIST) (\S+) указан в наличии'),
+        (m) => 'Ваш размер ${m[1]}',
+      );
+
   factory FeedCard.fromApi(Map<String, dynamic> json) {
     final p = json['product'];
     final rs = json['reasons'];
@@ -343,8 +354,16 @@ class FeedCard {
       product: p is Map<String, dynamic>
           ? Product.fromApi(p)
           : Product.fromApi({}),
-      reason: (json['reason'] ?? 'Подходит под ваш профиль').toString(),
-      reasons: rs is List ? rs.map((e) => e.toString()).toList() : const [],
+      reason: _displayReason(json['reason'] ?? 'Подходит под ваш профиль'),
+      reasons: rs is List
+          ? rs
+                .map(_displayReason)
+                .where(
+                  (text) =>
+                      text.isNotEmpty && text != 'Похожий вкус вы уже выбирали',
+                )
+                .toList()
+          : const [],
     );
   }
 }

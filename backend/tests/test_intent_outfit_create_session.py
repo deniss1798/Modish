@@ -193,11 +193,26 @@ class IntentOutfitCreateSessionTests(unittest.TestCase):
             self.assertEqual(counts['outfit_generated'], 0)
             self.assertEqual(db.scalar(select(func.count()).select_from(Outfit)), 0)
 
-    def test_missing_mandatory_shoes_never_falls_back_to_partial_outfit(self):
+    def test_general_request_returns_verified_bases_and_replays_them(self):
         with Session(self.engine) as db:
             db.execute(delete(Product).where(Product.category == 'обувь'))
             db.commit()
         result = self.build()
+        self.assertTrue(result['outfits'])
+        for row in result['outfits']:
+            self.assertEqual(set(row['items']), {'top', 'bottom'})
+            self.assertEqual(row['missing_slots'], ['shoes'])
+            self.assertEqual(row['completeness'], 'clothing_base')
+            self.assertIn('Обувь не подобрана', row['completion_message'])
+            self.assertLessEqual(row['total_price'], 6000)
+        self.assertEqual(self.build()['outfits'], result['outfits'])
+        self.assert_once(result)
+
+    def test_missing_mandatory_shoes_never_falls_back_to_partial_outfit(self):
+        with Session(self.engine) as db:
+            db.execute(delete(Product).where(Product.category == 'обувь'))
+            db.commit()
+        result = self.build(text='Образ с обувью до 6000')
         assert_full_outfits(self, result, nonempty=False)
         self.assertEqual(result['outfits'], [])
         self.assertIn('Пока нет подходящих образов', result['message'])
@@ -208,12 +223,12 @@ class IntentOutfitCreateSessionTests(unittest.TestCase):
             for product in db.scalars(select(Product).where(Product.id.like('good-%'))):
                 product.price = {'рубашки': Decimal('1000'), 'брюки': Decimal('2000'), 'обувь': Decimal('3000.01')}[product.category]
             db.commit()
-        over = self.build()
+        over = self.build(text='Образ с обувью до 6000')
         self.assertEqual(over['outfits'], [])
         with Session(self.engine) as db:
             db.get(Product, 'good-shoes-0').price = Decimal('3000')
             db.commit()
-        exact = self.build(request_id='outfit-exact-budget-key')
+        exact = self.build(request_id='outfit-exact-budget-key', text='Образ с обувью до 6000')
         assert_full_outfits(self, exact)
         self.assertTrue(all(Decimal(str(outfit['total_price'])) == Decimal('6000') for outfit in exact['outfits']))
         self.assert_once(exact)

@@ -6,6 +6,7 @@ import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/modish_widgets.dart';
 import '../../core/widgets/product_image.dart';
 import '../outfits/outfits_screen.dart';
+import '../shopping/shopping_task_screen.dart';
 import '../products/models.dart' as prod;
 import '../products/product_detail_screen.dart';
 
@@ -18,12 +19,35 @@ class SavedScreen extends StatefulWidget {
 
 class _SavedScreenState extends State<SavedScreen> {
   bool _looks = false;
+  bool _visible = false;
+  Set<String> _lookIds = {};
+  Set<String> _itemIds = {};
+
+  void _selectCollection() {
+    final c = widget.controller;
+    final looks = c.savedOutfits.map((row) => '${row['id']}').toSet();
+    final items = c.savedProductRows
+        .map((row) => '${row['product']?['id']}')
+        .toSet();
+    final entering = !_visible && c.tab == 2;
+    final newLook = looks.any((id) => !_lookIds.contains(id));
+    final newItem = items.any((id) => !_itemIds.contains(id));
+    if (newItem != newLook) _looks = newLook;
+    if (entering ||
+        looks.length != _lookIds.length ||
+        items.length != _itemIds.length) {
+      if (items.isEmpty) _looks = looks.isNotEmpty;
+      if (looks.isEmpty) _looks = false;
+    }
+    _itemIds = items;
+    _lookIds = looks;
+    _visible = c.tab == 2;
+  }
+
   @override
   void initState() {
     super.initState();
-    _looks =
-        widget.controller.savedProductRows.isEmpty &&
-        widget.controller.savedOutfits.isNotEmpty;
+    _selectCollection();
     widget.controller.addListener(_onChange);
   }
 
@@ -34,7 +58,7 @@ class _SavedScreenState extends State<SavedScreen> {
   }
 
   void _onChange() {
-    if (mounted) setState(() {});
+    if (mounted) setState(_selectCollection);
   }
 
   Future<void> _alternatives(prod.Product original) async {
@@ -300,6 +324,22 @@ class _SavedScreenState extends State<SavedScreen> {
                                     size: 20,
                                   ),
                                 ],
+                              ),
+                            if (!needsReplacement &&
+                                c.supportsStylist &&
+                                const {
+                                  'top',
+                                  'bottom',
+                                  'one_piece',
+                                  'shoes',
+                                }.contains(product.outfitSlot))
+                              TextButton(
+                                onPressed: () => ShoppingTaskScreen.start(
+                                  context,
+                                  c,
+                                  savedProductId: product.id,
+                                ),
+                                child: const Text('Собрать образ с этой вещью'),
                               ),
                           ],
                         ),

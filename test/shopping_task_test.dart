@@ -316,7 +316,7 @@ void main() {
           home: Scaffold(body: StylistHome(controller: controller)),
         ),
       );
-      final choose = find.text('Подобрать обувь');
+      final choose = find.text('Подобрать обувь до 4000 ₽');
       await tester.scrollUntilVisible(
         choose,
         120,
@@ -482,6 +482,7 @@ void main() {
         'text': 'синие туфли',
         'products': <Map<String, dynamic>>[],
         'constraints': {
+          'intent_type': 'single_item',
           'requested_categories': ['обувь'],
           'colors': ['blue'],
           'required_features': {
@@ -498,7 +499,9 @@ void main() {
       );
       expect(find.text('Нужно: туфли'), findsOneWidget);
       expect(
-        find.text('Нет вещей с подтверждённым размером и всеми условиями.'),
+        find.textContaining(
+          'По вашему запросу нет пар с подтверждённым размером.',
+        ),
         findsOneWidget,
       );
       final browse = find.byKey(

@@ -226,7 +226,9 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'По запросу «$_submitted» нет доступных товаров. Попробуйте более общее название или другой бренд.',
+                      _submitted.trim().toLowerCase() == 'обувь'
+                          ? 'Не нашли обувь с подтверждённым размером по вашим условиям. В каталоге размер можно уточнить у магазина.'
+                          : 'По запросу «$_submitted» подходящих вещей пока нет. Попробуйте другое название или бренд.',
                       style: AppTextStyles.bodyMuted,
                     ),
                     if (widget.controller.supportsCatalogueDiscovery) ...[

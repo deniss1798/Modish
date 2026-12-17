@@ -117,30 +117,22 @@ class _FeedScreenState extends State<FeedScreen> {
                 const Expanded(child: EditorialHeading('Лента'))
               else
                 const Spacer(),
-              if ((compact || card != null) &&
-                  controller.supportsShoppingIntent)
-                IconButton(
-                  key: const ValueKey('open-shopping-intent'),
-                  tooltip: 'Ваш запрос',
-                  icon: const Icon(Icons.auto_awesome_outlined, size: 21),
-                  color: AppColors.accent,
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          ShoppingTaskScreen(controller: controller),
-                    ),
-                  ),
-                ),
               IconButton(
+                key:
+                    controller.supportsShoppingIntent &&
+                        (compact || card != null)
+                    ? const ValueKey('open-shopping-intent')
+                    : null,
                 tooltip: 'Поиск',
                 icon: const Icon(Icons.search, size: 22),
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => SearchScreen(controller: controller),
-                  ),
-                ),
+                onPressed: () => controller.supportsShoppingIntent
+                    ? ShoppingTaskScreen.start(context, controller)
+                    : Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => SearchScreen(controller: controller),
+                        ),
+                      ),
               ),
               IconButton(
                 tooltip: 'Фильтры',
@@ -165,12 +157,7 @@ class _FeedScreenState extends State<FeedScreen> {
             child: InkWell(
               key: const ValueKey('open-shopping-intent'),
               borderRadius: BorderRadius.circular(20),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => ShoppingTaskScreen(controller: controller),
-                ),
-              ),
+              onTap: () => ShoppingTaskScreen.start(context, controller),
               child: const SoftCard(
                 padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 child: Row(
@@ -859,6 +846,8 @@ Future<void> _showDislikeReasonSheet(
   AppController controller,
   String productId,
 ) async {
+  final current = controller.currentProduct?.product;
+  final epoch = controller.navigationSessionEpoch;
   final reasons = [
     ('not_my_style', 'Не мой стиль'),
     ('dont_like_color', 'Не нравится цвет'),
@@ -924,4 +913,31 @@ Future<void> _showDislikeReasonSheet(
     'dislike',
     meta: reason == null ? null : {'reason': reason},
   );
+  if (!context.mounted ||
+      reason != 'too_expensive' ||
+      current == null ||
+      current.id != productId ||
+      epoch != controller.navigationSessionEpoch ||
+      controller.error != null ||
+      controller.tab != 0) {
+    return;
+  }
+  final limit = current.price.ceil() - 1;
+  if (limit < (controller.feedMinPrice ?? 1)) return;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: const Text('Уточнить цену в ленте?'),
+        action: SnackBarAction(
+          label: 'Показать дешевле ${formatPriceAmount(current.price)} ₽',
+          onPressed: () {
+            if (epoch == controller.navigationSessionEpoch &&
+                controller.tab == 0) {
+              controller.limitFeedPrice(limit);
+            }
+          },
+        ),
+      ),
+    );
 }

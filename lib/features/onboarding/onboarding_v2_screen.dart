@@ -18,7 +18,6 @@ class OnboardingV2Screen extends StatefulWidget {
 }
 
 class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
-  String? _gender;
   String? _age;
   String? _size;
   String? _shoe;
@@ -26,6 +25,14 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
   String _budget = 'mass';
   String? _unavailableId;
   final _styles = <String>{};
+  static const _styleExamples = {
+    'casual': 'Джинсы и мягкий джемпер',
+    'smart_casual': 'Жакет и прямые джинсы',
+    'minimalism': 'Однотонный топ и брюки',
+    'romantic': 'Воздушная блуза и юбка миди',
+    'elegant': 'Платье-футляр и лодочки',
+    'streetwear': 'Бомбер и широкие брюки',
+  };
   static const _styleLabels = {
     'casual': 'Повседневный',
     'smart_casual': 'Smart casual',
@@ -40,8 +47,6 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
     super.initState();
     final c = widget.controller;
     final prefs = c.activationStatus;
-    final gender = prefs['gender_target'] ?? c.fitProfile['gender_target'];
-    _gender = gender == 'womenswear' ? 'womenswear' : null;
     _age = prefs['age_group'] as String?;
     _size = prefs['clothing_size'] as String?;
     _shoe = prefs['shoe_size'] as String?;
@@ -147,26 +152,6 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
         'Женские образы на каждый день и smart casual. Несколько деталей — и перейдём к вашему вкусу.',
         style: AppTextStyles.bodyMuted,
       ),
-      const SizedBox(height: 24),
-      const Text('Для кого подбираем?', style: AppTextStyles.sectionTitle),
-      const SizedBox(height: 6),
-      const Text(
-        'Сейчас доступна подборка женской одежды. Подтвердите ваш выбор.',
-        style: AppTextStyles.bodyMuted,
-      ),
-      const SizedBox(height: 8),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: ChoiceChip(
-          key: const ValueKey('onboarding-gender-womenswear'),
-          label: const Text('Женское'),
-          selected: _gender == 'womenswear',
-          onSelected: c.isLoading
-              ? null
-              : (selected) =>
-                    setState(() => _gender = selected ? 'womenswear' : null),
-        ),
-      ),
       const SizedBox(height: 16),
       TextField(
         key: const ValueKey('onboarding-height'),
@@ -269,9 +254,30 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
         children: _styleLabels.entries
             .map(
               (entry) => FilterChip(
-                label: Text(entry.value),
+                label: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      entry.value,
+                      style: _styles.contains(entry.key)
+                          ? const TextStyle(color: AppColors.onAccent)
+                          : null,
+                    ),
+                    Text(
+                      _styleExamples[entry.key]!,
+                      style: AppTextStyles.caption.copyWith(
+                        color: _styles.contains(entry.key)
+                            ? AppColors.onAccent
+                            : AppColors.muted,
+                      ),
+                    ),
+                  ],
+                ),
                 selected: _styles.contains(entry.key),
-                onSelected: c.isLoading
+                onSelected:
+                    c.isLoading ||
+                        (_styles.length >= 3 && !_styles.contains(entry.key))
                     ? null
                     : (selected) => setState(() {
                         if (!selected) {
@@ -287,10 +293,9 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
       _error(c),
       const SizedBox(height: 24),
       PrimaryButton(
-        label: c.isLoading ? 'Подбираем вещи…' : 'Настроить мой вкус',
+        label: c.isLoading ? 'Подбираем вещи…' : 'Подобрать женские образы',
         onPressed:
             c.isLoading ||
-                _gender == null ||
                 _age == null ||
                 _size == null ||
                 _shoe == null ||
@@ -299,7 +304,7 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
                 _styles.length < 2
             ? null
             : () => c.startStyleSwipe(
-                genderTarget: _gender!,
+                genderTarget: 'womenswear',
                 ageGroup: _age!,
                 clothingSize: _size!,
                 shoeSize: _shoe!,
@@ -311,7 +316,21 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
     ],
   );
 
-  Widget _swipe(AppController c) {
+  Widget _swipe(AppController c) => LayoutBuilder(
+    builder: (context, bounds) {
+      // Keep the product and actions reachable after rotation or text enlargement.
+      final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+      final minimum =
+          520 + 225 * (scale - 1).clamp(0, 2) + (c.error == null ? 0 : 135);
+      final panel = _swipePanel(c);
+      if (bounds.maxHeight >= minimum) return panel;
+      return SingleChildScrollView(
+        child: SizedBox(height: minimum.toDouble(), child: panel),
+      );
+    },
+  );
+
+  Widget _swipePanel(AppController c) {
     final p = c.styleSwipeCards.isEmpty ? null : c.styleSwipeCards.first;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
@@ -335,7 +354,9 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
                 ),
               Expanded(
                 child: Text(
-                  '2 / 3 · Ваш вкус  ${c.styleSwipeRated}/${c.styleSwipeTarget}',
+                  c.styleSwipeRated < c.styleSwipeMinimum
+                      ? 'Ваш вкус · ${c.styleSwipeRated} из ${c.styleSwipeMinimum}'
+                      : 'Ваш вкус · ${c.styleSwipeRated} оценок',
                   style: AppTextStyles.caption,
                   textAlign: TextAlign.end,
                 ),
@@ -343,13 +364,21 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
             ],
           ),
           const SizedBox(height: 6),
-          const Text(
-            'Нравится такой стиль?',
-            style: AppTextStyles.sectionTitle,
-          ),
+          if (p != null)
+            const Text(
+              'Нравится такой стиль?',
+              style: AppTextStyles.sectionTitle,
+            ),
+          if (c.styleSwipeTarget > c.styleSwipeMinimum &&
+              c.styleSwipeRated < c.styleSwipeTarget)
+            Text(
+              '${c.styleSwipeMinimum} оценок, ещё ${c.styleSwipeTarget - c.styleSwipeMinimum} по желанию',
+              style: AppTextStyles.caption,
+            ),
           const SizedBox(height: 10),
           LinearProgressIndicator(
-            value: (c.styleSwipeRated / c.styleSwipeTarget).clamp(0, 1),
+            value: (c.styleSwipeRated / c.styleSwipeMinimum.clamp(1, 1000))
+                .clamp(0, 1),
             color: AppColors.accent,
             backgroundColor: AppColors.line,
           ),
@@ -517,6 +546,13 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
                         ? null
                         : () => c.rateStyleSwipe('dislike'),
                     icon: const Icon(Icons.close),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 10,
+                      ),
+                    ),
                     label: const Text('Не нравится'),
                   ),
                 ),
@@ -527,6 +563,13 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
                         ? null
                         : () => c.rateStyleSwipe('like'),
                     icon: const Icon(Icons.favorite_border),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 10,
+                      ),
+                    ),
                     label: const Text('Нравится'),
                   ),
                 ),

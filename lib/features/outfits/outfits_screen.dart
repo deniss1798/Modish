@@ -13,8 +13,36 @@ import 'outfit_presentation.dart';
 enum _OutfitScenario { all, daily, office, evening }
 
 class OutfitsScreen extends StatefulWidget {
-  const OutfitsScreen({super.key, required this.controller});
+  const OutfitsScreen({
+    super.key,
+    required this.controller,
+    this.initialScenario,
+  });
   final AppController controller;
+  final String? initialScenario;
+
+  // Older servers can only compose a verified clothing base via /outfits.
+  static void openScenario(
+    BuildContext context,
+    AppController controller,
+    String scenario,
+  ) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(
+            title: const Text('Для вас', style: AppTextStyles.sectionTitle),
+          ),
+          body: SafeArea(
+            child: OutfitsScreen(
+              controller: controller,
+              initialScenario: scenario,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   State<OutfitsScreen> createState() => _OutfitsScreenState();
@@ -27,6 +55,18 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
   void initState() {
     super.initState();
     widget.controller.addListener(_onCtrl);
+    final scenario = widget.initialScenario;
+    if (scenario != null) {
+      _scenario = _OutfitScenario.values.byName(scenario);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            widget.controller.isLoading ||
+            widget.controller.outfits.any(_matches)) {
+          return;
+        }
+        _generate();
+      });
+    }
   }
 
   @override
@@ -56,7 +96,7 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
       count: 3,
       scenario: scenario,
     );
-    if (!mounted) return;
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
     final err = widget.controller.error?.trim();
     if (err != null && err.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
@@ -64,7 +104,10 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
     }
     // The empty card already explains the result; repeating it over the
     // bottom navigation obscures actions without adding any information.
-    if (n == 0 && widget.controller.outfits.where(_matches).isEmpty) return;
+    if (widget.initialScenario != null ||
+        (n == 0 && widget.controller.outfits.where(_matches).isEmpty)) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -132,7 +175,18 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        if (outfits.isEmpty)
+        if (outfits.isEmpty && busy)
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: Column(
+              children: [
+                LinearProgressIndicator(),
+                SizedBox(height: 12),
+                Text('Собираем образы…', style: AppTextStyles.bodyMuted),
+              ],
+            ),
+          )
+        else if (outfits.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: EmptyState(

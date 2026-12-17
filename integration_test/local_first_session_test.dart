@@ -446,10 +446,6 @@ void main() {
       expect(controller.styleSwipeRated, 0);
       expect(requests.where((row) => row['path'] == '/feed'), isEmpty);
 
-      await _tap(
-        tester,
-        find.byKey(const ValueKey('onboarding-gender-womenswear')),
-      );
       await tester.enterText(
         find.byKey(const ValueKey('onboarding-height')),
         '170',
@@ -466,12 +462,12 @@ void main() {
       await _tap(tester, find.text('Повседневный'));
       await _tap(tester, find.text('Минимализм'));
       await tester.scrollUntilVisible(
-        find.text('Настроить мой вкус'),
+        find.text('Подобрать женские образы'),
         200,
         scrollable: find.byType(Scrollable).first,
       );
       watch.reset();
-      await _tap(tester, find.text('Настроить мой вкус'));
+      await _tap(tester, find.text('Подобрать женские образы'));
       await _wait(
         tester,
         () =>
@@ -698,10 +694,21 @@ void main() {
       expect(controller.personalFeedEmptyMessage, isNull);
       expect(controller.feedMaxPrice, isNull);
       await _tap(tester, find.byTooltip('Поиск'));
-      expect(find.byType(SearchScreen), findsOneWidget);
-      watch.reset();
-      await tester.enterText(find.byType(TextField), 'Рубашка');
+      final request = find.byKey(const ValueKey('shopping-request'));
+      expect(tester.widget<TextField>(request).controller!.text, isEmpty);
+      await tester.enterText(request, 'Рубашка');
       await _hideKeyboard(tester);
+      watch.reset();
+      await _tap(tester, find.text('Поиск по каталогу'));
+      expect(find.byType(SearchScreen), findsOneWidget);
+      final catalogueQuery = find.descendant(
+        of: find.byType(SearchScreen),
+        matching: find.byType(TextField),
+      );
+      expect(
+        tester.widget<TextField>(catalogueQuery).controller!.text,
+        'Рубашка',
+      );
       await _wait(
         tester,
         () =>
@@ -724,6 +731,8 @@ void main() {
         'searched product detail',
       );
       await _back(tester);
+      await _back(tester);
+      expect(tester.widget<TextField>(request).controller!.text, 'Рубашка');
       await _back(tester);
       await _nav(tester, 'Профиль');
       await _scrollToHitTarget(

@@ -8,12 +8,46 @@ import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/modish_widgets.dart';
 import '../../core/widgets/product_image.dart';
 import '../catalog/discovery_screen.dart';
+import '../catalog/search_screen.dart';
+import '../outfits/outfit_presentation.dart';
+import '../outfits/shoe_action.dart';
 import '../products/models.dart';
 import '../products/product_detail_screen.dart';
 import 'visible_task_product.dart';
 
 class ShoppingTaskScreen extends StatefulWidget {
   const ShoppingTaskScreen({super.key, required this.controller});
+
+  static void start(
+    BuildContext context,
+    AppController controller, {
+    String? occasion,
+    String? savedProductId,
+  }) {
+    final task = controller.shoppingTask;
+    if (task.busy) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Дождитесь окончания подбора.')),
+      );
+      return;
+    }
+    // Leave the previous request available in history.
+    task.clear();
+    if (occasion != null || savedProductId != null) {
+      unawaited(
+        task.submit(
+          'Образ ${occasion ?? 'на каждый день'}',
+          savedProductId: savedProductId,
+        ),
+      );
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ShoppingTaskScreen(controller: controller),
+      ),
+    );
+  }
+
   final AppController controller;
   @override
   State<ShoppingTaskScreen> createState() => _ShoppingTaskScreenState();
@@ -24,6 +58,19 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
   final _refinement = TextEditingController();
   final _scroll = ScrollController();
   bool _editing = false;
+  num? _cheaperFrom;
+
+  void _newSearch() {
+    widget.controller.shoppingTask.clear();
+    _text.clear();
+    _refinement.clear();
+    setState(() {
+      _editing = _showRefinement = false;
+      _cheaperFrom = null;
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   bool _showRefinement = false;
   @override
   void initState() {
@@ -110,6 +157,7 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
         ? selected['product']['id'] as String
         : selected['saved_product_id'] as String?;
     setState(() {
+      _cheaperFrom = null;
       _text.text = saved ? 'Образ на каждый день' : selected['text'] as String;
       _refinement.clear();
       _editing = false;
@@ -135,6 +183,11 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
   }) async {
     if ((refinement ?? _text.text).trim().isEmpty) return;
     FocusScope.of(context).unfocus();
+    final previous = widget.controller.shoppingTask.result;
+    final referenceRow = (previous?['products'] as List? ?? [])
+        .whereType<Map>()
+        .where((row) => row['product']?['id'] == reference)
+        .firstOrNull;
     await widget.controller.shoppingTask.submit(
       refinement ?? _text.text,
       refine: refinement != null,
@@ -143,7 +196,19 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
       sourceOutfitId: sourceOutfitId,
     );
     if (mounted && widget.controller.shoppingTask.error == null) {
+      final current = widget.controller.shoppingTask.result;
+      final cap = current?['constraints']?['budget_max'];
+      final price = referenceRow?['product']?['price'];
       setState(() {
+        if (refinement == null) {
+          _cheaperFrom = null;
+        } else if (refinement == 'Дешевле' &&
+            price is num &&
+            cap == (price * .8).floor()) {
+          _cheaperFrom = price;
+        } else if (cap != previous?['constraints']?['budget_max']) {
+          _cheaperFrom = null;
+        }
         _editing = false;
         _showRefinement = false;
         _refinement.clear();
@@ -157,6 +222,7 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
     if (!mounted || !closed) return;
     FocusScope.of(context).unfocus();
     setState(() {
+      _cheaperFrom = null;
       _text.clear();
       _refinement.clear();
       _editing = false;
@@ -278,6 +344,12 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
             emptyReady &&
             constraints['intent_type'] == 'outfit' &&
             result?['empty_reason'] == 'shoes_missing';
+        final shoeRequest =
+            emptyReady &&
+            constraints['intent_type'] == 'single_item' &&
+            (constraints['requested_categories'] as List? ?? []).contains(
+              'обувь',
+            );
         final maxPrice =
             (result?['effective_budget_max'] as num? ??
                     constraints['budget_max'] as num?)
@@ -294,16 +366,25 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
             'Бюджет профиля: до ${formatPriceAmount(result!['effective_budget_max'] as num)} ₽',
           );
         }
-        final explanation = switch (result?['empty_reason']) {
-          'shoes_missing' =>
-            'Не нашли обувь с подтверждённым размером в вашем бюджете. Для полного образа нужна пара.',
-          'size_unconfirmed' => 'Не удалось подтвердить ваш размер у продавца.',
-          'stock_unknown' =>
-            'Наличие товаров пока не подтверждено. Попробуйте позже.',
-          'catalog_empty' => 'Каталог временно пуст. Попробуйте позже.',
-          'stale' => 'Часть вещей больше недоступна. Обновите подборку.',
-          _ => null,
-        };
+        final explanation =
+            shoeRequest &&
+                !{
+                  'stock_unknown',
+                  'catalog_empty',
+                  'stale',
+                }.contains(result?['empty_reason'])
+            ? 'По вашему запросу нет пар с подтверждённым размером. Можно проверить размер в магазине.'
+            : switch (result?['empty_reason']) {
+                'shoes_missing' =>
+                  'Не нашли обувь с подтверждённым размером в вашем бюджете. Для полного образа нужна пара.',
+                'size_unconfirmed' =>
+                  'Не удалось подтвердить ваш размер у продавца.',
+                'stock_unknown' =>
+                  'Наличие товаров пока не подтверждено. Попробуйте позже.',
+                'catalog_empty' => 'Каталог временно пуст. Попробуйте позже.',
+                'stale' => 'Часть вещей больше недоступна. Обновите подборку.',
+                _ => null,
+              };
         final message =
             explanation ??
             (pending
@@ -356,8 +437,8 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                         child: Text('История запросов'),
                       ),
                     const PopupMenuItem(
-                      value: 'new',
-                      child: Text('Новый запрос'),
+                      value: 'abandon',
+                      child: Text('Закрыть без выбора'),
                     ),
                   ],
                 ),
@@ -420,9 +501,22 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Вы ищете',
-                              style: AppTextStyles.caption,
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 14,
+                              children: [
+                                Text(
+                                  (result['version'] as int? ?? 1) > 1
+                                      ? 'Исходный запрос'
+                                      : 'Вы ищете',
+                                  style: AppTextStyles.caption,
+                                ),
+                                TextButton.icon(
+                                  onPressed: task.busy ? null : _newSearch,
+                                  icon: const Icon(Icons.add, size: 17),
+                                  label: const Text('Новый поиск'),
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 6),
                             Row(
@@ -460,6 +554,30 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                                     _condition(label),
                                 ],
                               ),
+                              if (_cheaperFrom != null) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  'Снизили лимит на 20% от цены вещи (${formatPriceAmount(_cheaperFrom!)} ₽).',
+                                  style: AppTextStyles.bodyMuted,
+                                ),
+                                TextButton(
+                                  onPressed: task.busy
+                                      ? null
+                                      : () {
+                                          _text.text = '${result['text']}';
+                                          task.clear();
+                                          _submit(
+                                            savedProductId:
+                                                result['saved_product_id']
+                                                    as String?,
+                                            sourceOutfitId:
+                                                result['source_outfit_id']
+                                                    as String?,
+                                          );
+                                        },
+                                  child: const Text('Вернуть исходные условия'),
+                                ),
+                              ],
                             ],
                           ],
                         ),
@@ -472,6 +590,19 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                         error: true,
                       ),
                     if (result == null && !task.busy) ...[
+                      TextButton.icon(
+                        onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => SearchScreen(
+                              controller: widget.controller,
+                              initialQuery: _text.text.trim(),
+                            ),
+                          ),
+                        ),
+                        icon: const Icon(Icons.search),
+                        label: const Text('Поиск по каталогу'),
+                      ),
                       if (widget.controller.supportsStylist &&
                           widget.controller.savedProductRows.isNotEmpty)
                         TextButton.icon(
@@ -884,6 +1015,11 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (isClothingBaseOutfit(outfit))
+              const Text(
+                'Основа образа · без обуви',
+                style: AppTextStyles.bodyMuted,
+              ),
             Text(
               'Итого ${formatPriceAmount((outfit['total_price'] as num?) ?? 0)} ₽',
               style: AppTextStyles.sectionTitle,
@@ -982,7 +1118,8 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                         '${outfit['id']}',
                         entry.key,
                       ),
-                      if (widget.controller.supportsStylist)
+                      if (widget.controller.supportsStylist &&
+                          products.length > 1)
                         TextButton.icon(
                           icon: const Icon(Icons.push_pin_outlined, size: 16),
                           label: const Text(
@@ -1004,11 +1141,22 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                   ),
                 ),
               ),
+            if (isClothingBaseOutfit(outfit))
+              ShoeAction(
+                key: ValueKey(outfit['id']),
+                outfit: outfit,
+                controller: widget.controller,
+                hasSketch: false,
+                budget:
+                    task.result?['effective_budget_max'] as num? ??
+                    task.result?['constraints']?['budget_max'] as num?,
+              ),
             const SizedBox(height: 12),
-            const Text(
-              'При замене остальные вещи сохраняются.',
-              style: AppTextStyles.caption,
-            ),
+            if (products.length > 1)
+              const Text(
+                'При замене остальные вещи сохраняются.',
+                style: AppTextStyles.caption,
+              ),
             const SizedBox(height: 12),
             SecondaryButton(
               label: outfit['is_saved'] == true

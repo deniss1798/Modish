@@ -508,7 +508,7 @@ class ShoppingIntentTests(unittest.TestCase):
             stats = {}
             with patch.object(intent_outfits.AffinityScorer, 'score', side_effect=AssertionError('Cannot rank an incomplete outfit')):
                 result = intent_outfits.build_intent_outfits(self.db, user,
-                    parse_intent('Образ в офис до 20000'), intent_id=str(uuid4()), version=1, stats=stats)
+                    parse_intent('Образ в офис с обувью до 20000'), intent_id=str(uuid4()), version=1, stats=stats)
             self.assertEqual(result, [])
             self.assertNotIn(top_id, loaded)
             self.assertNotIn(bottom_id, loaded)
@@ -614,7 +614,8 @@ class ShoppingIntentTests(unittest.TestCase):
         def change_after_index(query, *args, **kwargs):
             result = execute(query, *args, **kwargs)
             # Simulate a concurrent importer repairing a mislabelled garment.
-            if len(query.selected_columns) == 5:
+            if set(query.selected_columns.keys()) == {
+                    'id', 'title', 'category', 'category_name', 'subcategory', 'available_sizes'}:
                 indexed = list(result)
                 top.title = 'Куртка'
                 return indexed

@@ -268,7 +268,7 @@ def intent_response(db, user, intent, *, remember=False):
                     if duplicate:
                         continue
                     if not (context.get('replacement') or {}).get('locked') and any(
-                            sum(bool(product_identity_keys(p) & keys) for p in group.values()) > len(group) - 2
+                            sum(bool(product_identity_keys(p) & keys) for p in group.values()) > max(0, len(group) - 2)
                             for keys in previous_keys):
                         continue
                     previous_keys.append(seen - excluded_keys)
@@ -282,7 +282,8 @@ def intent_response(db, user, intent, *, remember=False):
             locked = {slot: db.get(Product, pid) for slot, pid in replacement.get('locked', {}).items()}
             if not any(p is None for p in locked.values()):
                 outfits = build_intent_outfits(db, user, spec, intent_id=intent.id, version=intent.version,
-                    locked=locked, excluded_ids=[*replacement.get('excluded_ids', []), *excluded], stats=stats)
+                    locked=locked, require_shoes=replacement.get('require_shoes', False),
+                    excluded_ids=[*replacement.get('excluded_ids', []), *excluded], stats=stats)
     saved_ids = set(db.scalars(select(Outfit.id).where(Outfit.user_id == user.id,
         Outfit.is_saved == 1, Outfit.id.in_([o['id'] for o in outfits])))) if outfits else set()
     for outfit in outfits:
@@ -321,7 +322,7 @@ def remember_results(db, user, intent, spec, fit, products, outfits, stats):
     if intent.version == 1:
         # Keep only IDs and constraints. Product payloads/prices are always revalidated.
         snapshot = {key: intent.context_json[key] for key in ('product_ids', 'outfits', 'replacement',
-                    'empty_reason', 'result_version') if key in intent.context_json}
+                    'empty_reason', 'result_version', 'saved_product_id', 'source_outfit_id') if key in intent.context_json}
         intent.context_json = {**intent.context_json, 'original_result': {
             'constraints': spec.model_dump(), 'context': snapshot}}
     returned = {row['product']['id'] for row in products}
@@ -344,6 +345,8 @@ def response_payload(intent, spec, fit, products, outfits):
     stale = (len(products) < len(context.get('product_ids', [])) or len(outfits) < len(context.get('outfits', [])))
     return {'id': intent.id, 'version': intent.version, 'text': intent.free_text,
         'empty_reason': 'stale' if stale else context.get('empty_reason'),
+        'saved_product_id': context.get('saved_product_id'),
+        'source_outfit_id': context.get('source_outfit_id'),
         'locked_items': (context.get('replacement') or {}).get('locked', {}),
         'expires_at': _utc(intent.expires_at).isoformat(), 'state': state,
         'constraints': spec.model_dump(), 'products': products, 'outfits': outfits,
@@ -375,13 +378,13 @@ def replace_outfit_item(db, user, intent_id, outfit_id, *, expected_version, slo
     locked = {key: p for key, p in products.items() if key != slot}
     excluded = list(dict.fromkeys([*(intent.context_json.get('replacement', {}).get('excluded_ids', []))[-30:], products[slot].id]))
     candidates = build_intent_outfits(db, user, spec, intent_id=intent.id, version=intent.version + 1,
-        locked=locked, excluded_ids=[*intent.context_json.get('excluded_product_ids', []), *excluded])
+        locked=locked, require_shoes='shoes' in products, excluded_ids=[*intent.context_json.get('excluded_product_ids', []), *excluded])
     if not candidates:
         raise IntentError('Подходящей замены пока нет. Остальные вещи и бюджет сохранены.')
     intent.version += 1
     intent.updated_at = datetime.now(timezone.utc)
     intent.context_json = {**intent.context_json, 'replacement': {
-        'locked': {key: p.id for key, p in locked.items()}, 'excluded_ids': excluded}}
+        'locked': {key: p.id for key, p in locked.items()}, 'excluded_ids': excluded, 'require_shoes': 'shoes' in products}}
     emit(db, user.id, 'outfit_item_replaced', intent_id=intent.id, version=intent.version, action=slot, outfit_id=outfit_id)
     emit(db, user.id, 'updated', intent_id=intent.id, version=intent.version, action='replace_item')
     return intent

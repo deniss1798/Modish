@@ -262,7 +262,7 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
               const Text('Без учёта доставки', style: AppTextStyles.caption),
               const SizedBox(height: 16),
               PrimaryButton(
-                label: 'Купить всё',
+                label: 'Открыть вещи в магазинах',
                 icon: Icons.shopping_bag_outlined,
                 onPressed: () => _buyAll(context),
               ),
@@ -273,10 +273,14 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
                     ? null
                     : () => _toggleSaved(context),
               ),
-              if (controller.supportsStylist && pmap['shoes'] is Map) ...[
+              if (controller.supportsStylist &&
+                  (pmap['shoes'] is Map ||
+                      (controller.supportsIntentClothingBase &&
+                          isClothingBaseOutfit(outfit)))) ...[
                 const SizedBox(height: 12),
                 OutlinedButton.icon(
-                  onPressed: controller.isLoading
+                  onPressed:
+                      controller.isLoading || controller.shoppingTask.busy
                       ? null
                       : () {
                           final task = controller.shoppingTask;
@@ -297,6 +301,8 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
                   icon: const Icon(Icons.swap_horiz_rounded),
                   label: const Text('Заменить вещи в образе'),
                 ),
+              ],
+              if (controller.supportsStylist && pmap['shoes'] is Map) ...[
                 const SizedBox(height: 18),
                 const Text(
                   'Как вам сочетание?',

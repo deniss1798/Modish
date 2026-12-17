@@ -161,7 +161,7 @@ void main() {
         expect(tester.getRect(button).height, greaterThanOrEqualTo(48));
         expect(tester.getRect(button).bottom, lessThanOrEqualTo(592));
       }
-      expect(find.byTooltip('Ваш запрос').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Поиск').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       controller.dispose();

@@ -555,12 +555,15 @@ def reasons_for(product, profile, fit, taste, session):
     f = features(product)
     matches = sorted(f['style'] & set(getattr(profile, 'style_preferences', None) or []))
     reason = STYLE_LABELS[matches[0]] + ' — вы выбрали этот стиль' if matches else ''
-    if any(float((getattr(taste, 'category_weights', None) or {}).get(c, 0)) > 0 for c in f['category']):
-        reason = 'Похоже на категории, которые вам понравились'
+    category = normalize_category(product.category)
+    if not reason and category in f['category'] and float(
+            (getattr(taste, 'category_weights', None) or {}).get(category, 0)) > 0:
+        reason = f'Вам нравились вещи из категории «{category.replace("_", " ")}»'
     facts = []
     matched = _matched_confirmed_size(product, fit)
     if matched is not None:
-        facts.append(f'Есть размер {matched.normalized_size} {matched.size_system}')
+        facts.append(f'Ваш размер {matched.normalized_size}' if matched.size_system in {'LETTER', 'WAIST'}
+                     else f'Есть размер {matched.normalized_size} {matched.size_system}')
     maximum = getattr(fit, 'budget_max', None)
     if maximum and 0 < as_rubles(product.price) <= as_rubles(maximum):
         facts.append(f'в бюджете до {maximum} ₽')

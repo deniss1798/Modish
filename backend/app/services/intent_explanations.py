@@ -14,7 +14,8 @@ def product_reasons(product, fit, spec, *, facts, taste_features=None, behavior=
         return []
     size, system = requested_size_for_product(fit, product)
     maximum = min(fit.budget_max, spec.budget_max or fit.budget_max)
-    reasons = [f'Размер {system} {size} указан в наличии', f'Цена в пределах {maximum:,} ₽'.replace(',', ' ')]
+    display_size = size if system in {'LETTER', 'WAIST'} else f'{system} {size}'
+    reasons = [f'Ваш размер {display_size}', f'Цена в пределах {maximum:,} ₽'.replace(',', ' ')]
     if spec.colors or spec.excluded_colors:
         reasons.append('Цвет соответствует вашему запросу')
     # Construction preferences are shared canonical DNA facts. Unknown legacy

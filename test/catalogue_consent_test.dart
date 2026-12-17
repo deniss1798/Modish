@@ -240,6 +240,29 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('Remembering the notice lasts only for this account session', (
+    tester,
+  ) async {
+    final api = _ConsentApi();
+    final controller = _controller(api);
+    await _showEntry(tester, controller);
+    final remember = find.byKey(const ValueKey('catalogue-remember-consent'));
+    await tester.ensureVisible(remember);
+    await tester.tap(remember);
+    await tester.pump();
+    expect(controller.catalogueAccepted, isFalse);
+    expect(api.requests, isEmpty);
+    await _accept(tester);
+    await tester.pumpAndSettle();
+    expect(controller.catalogueAccepted, isTrue);
+    api.onUnauthorized!.call();
+    await tester.pumpAndSettle();
+    expect(controller.catalogueAccepted, isFalse);
+    expect(find.text(_changedMessage), findsOneWidget);
+    expect(api.requests, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Account change before acceptance disables the old route', (
     tester,
   ) async {

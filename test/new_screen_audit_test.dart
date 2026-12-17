@@ -506,6 +506,17 @@ List<_Case> _cases() => [
   ),
   _Case('splash', (_) => const SplashScreen()),
   _Case('welcome', (c) => WelcomeScreen(controller: c), largeText: true),
+  _Case(
+    'sample-look',
+    (c) => WelcomeScreen(controller: c),
+    interact: (t) async {
+      final open = find.text('Посмотреть пример образа');
+      await t.ensureVisible(open);
+      await t.tap(open);
+      await t.pumpAndSettle();
+    },
+    largeText: true,
+  ),
   _Case('intro', (c) => IntroOnboardingScreen(controller: c), largeText: true),
   _Case('auth-register', (c) => AuthScreen(controller: c), largeText: true),
   _Case(
@@ -700,7 +711,10 @@ List<_Case> _cases() => [
   _Case(
     'saved-full',
     (c) => HomeScreen(controller: c),
-    prepare: (c) => c.tab = 2,
+    prepare: (c) {
+      c.tab = 2;
+      (c.activationStatus['recommendation_features'] as List).add('stylist_v2');
+    },
     largeText: true,
   ),
   _Case(
@@ -827,6 +841,19 @@ List<_Case> _cases() => [
     'task-outfit',
     (c) => ShoppingTaskScreen(controller: c),
     prepare: (c) => c.shoppingTask.result = _taskResult(outfit: true),
+    largeText: true,
+  ),
+  _Case(
+    'task-base',
+    (c) => ShoppingTaskScreen(controller: c),
+    prepare: (c) => c.shoppingTask.result = {
+      ..._taskResult(outfit: true),
+      'text': 'Образ в офис',
+      'constraints': {'intent_type': 'outfit', 'occasion': 'office'},
+      'effective_budget_max': 25000,
+      'outfits': [_base()],
+    },
+    interact: _scrollBottom,
     largeText: true,
   ),
   _Case(

@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+from uuid import uuid4
 from unittest.mock import patch
 
 sys.path.insert(0, 'scripts')
@@ -98,12 +99,75 @@ with TestClient(app) as client:
             assert client.get('/media/proxy-image', params={'url': url}).status_code == 403
         download.assert_not_called()
 
-    if mode == 'contract':
+    if mode in {'contract', 'shopper'}:
         registered = client.post('/auth/register', json={
             'email': fixture.FIXTURE_EMAIL, 'password': 'SYNTHETIC_DEVICE_PASSWORD'})
         assert registered.status_code == 200, 'Real local registration failed'
         headers = {'Authorization': 'Bearer ' + registered.json()['access_token']}
-        base = ['fit_sizes_v1', 'shopping_intent_v1', 'stylist_v2', 'catalogue_discovery_v1', 'catalog_status_v1']
+
+    if mode == 'shopper':
+        # Reproduce the review conditions. Eight pairs have an unsigned "38",
+        # and three additional merchant rows describe one more unverified pair.
+        with app.state.device_fixture_sessions() as db:
+            for product in db.scalars(select(Product)):
+                if product.category == 'обувь':
+                    product.feed_raw_json = {}
+                    product.price *= 5
+                else:
+                    product.available_sizes = ['L']
+                    product.price *= 6
+            db.commit()
+        client.headers.update(headers)
+
+        def post(path, **payload):
+            response = client.post(path, json=payload)
+            assert response.status_code == 200, (path, response.status_code)
+            return response.json()
+
+        def search(text):
+            return post('/shopping-intents', text=text, request_id=uuid4().hex)
+
+        post('/onboarding/preferences', gender_target='womenswear', age_group='25-34',
+            height=166, clothing_size='L', clothing_size_system='LETTER', shoe_size='38',
+            shoe_size_system='EU', styles=['smart_casual', 'minimalism'], price_segment='mid')
+        deck = client.get('/onboarding/style-swipe').json()['products'][:15]
+        assert len(deck) == 15
+        for product in deck:
+            post('/onboarding/style-swipe', product_id=product['id'], reaction='like')
+        post('/onboarding/complete')
+        offices = search('Образ в офис')
+        assert offices['effective_budget_max'] == 25000
+        assert len(offices['outfits']) == 3
+        for look in offices['outfits']:
+            assert look['completeness'] == 'clothing_base' and look['missing_slots'] == ['shoes']
+            assert set(look['items']) == set(look['size_matches']) == {'top', 'bottom'}
+            assert 0 < look['total_price'] < 25000
+        first = offices['outfits'][0]
+        url = f"/shopping-intents/{offices['id']}/outfits/{first['id']}"
+        post(url + '/save', expected_version=offices['version'])
+        saved = client.get('/outfits', params={'saved_only': True}).json()
+        assert any(look['items'] == first['items'] for look in saved)
+        edited = post(url + '/replace', slot='top', expected_version=offices['version'])
+        changed = edited['outfits'][0]
+        assert changed['items']['bottom'] == first['items']['bottom']
+        assert changed['items']['top'] != first['items']['top']
+        assert changed['completeness'] == 'clothing_base'
+        strict = search('Образ в офис с обувью')
+        assert not strict['outfits'] and strict['empty_reason'] == 'shoes_missing'
+        for name in ['Образ на каждый день', 'Образ на вечер']:
+            bases = search(name)['outfits']
+            assert bases and all(row['completeness'] == 'clothing_base' for row in bases)
+        trousers = search('Брюки в офис до 7000')['products']
+        assert trousers and all(item['product']['price'] <= 7000 for item in trousers)
+        blue = search('синие туфли')
+        assert not blue['constraints']['unresolved'] and not blue['products']
+        shoes = client.get('/catalog/discovery', params={'q': 'лоферы', 'category': 'shoes'}).json()['products']
+        assert shoes and all(item['size_verification'] == 'not_verified' for item in shoes)
+        print(json.dumps({'office_prices': [o['total_price'] for o in offices['outfits']],
+            'trousers': len(trousers), 'unverified_pairs': len(shoes)}))
+
+    if mode == 'contract':
+        base = ['fit_sizes_v1', 'shopping_intent_v1', 'stylist_v2', 'catalogue_discovery_v1', 'catalog_status_v1', 'intent_clothing_base_v1']
         active = base + ['context_v1', 'dna_ranking_v1', 'personalized_search_v1']
         cold = client.get('/onboarding/status', headers=headers)
         assert cold.status_code == 200 and cold.json()['recommendation_features'] == base
@@ -196,6 +260,12 @@ class DeviceFixtureTests(unittest.TestCase):
         self.assertGreaterEqual(result['wow_count'], 1)
         self.assertLessEqual(result['wow_count'], 3)
         self.assertTrue(result['unknown_only_catalogue'])
+
+    def test_office_request_with_unsigned_shoe_sizes_and_saved_base_replacement(self):
+        result = self.check('shopper')
+        self.assertEqual(len(result['office_prices']), 3)
+        self.assertEqual(result['trousers'], 6)
+        self.assertEqual(result['unverified_pairs'], 9)
 
     def test_only_the_fixed_loopback_bind_is_accepted_before_any_app_import(self):
         self.assertEqual(self.check('bind'), {'bind_guard': True})

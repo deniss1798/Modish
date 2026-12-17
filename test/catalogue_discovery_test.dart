@@ -603,6 +603,31 @@ void main() {
     },
   );
 
+  testWidgets(
+    'An empty shoe category explains verification and keeps the noun',
+    (tester) async {
+      final api = DiscoveryApi();
+      final controller = discoveryController(api);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: SearchScreen(controller: controller, initialQuery: 'Обувь'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Не нашли обувь с подтверждённым размером'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Посмотреть каталог'));
+      await tester.pumpAndSettle();
+      await acceptCatalogue(tester, api);
+      expect(api.requests.single.query, 'Обувь');
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
+
   testWidgets('Empty search can browse the catalogue with its existing query', (
     tester,
   ) async {

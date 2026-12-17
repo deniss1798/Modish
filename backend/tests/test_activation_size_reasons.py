@@ -61,7 +61,11 @@ class ActivationSizeReasonTests(unittest.TestCase):
             with self.subTest(slot=slot):
                 update_size_profile(self.fit, sizes={slot: {'value': requested, 'system': system}})
                 product = self.slot_product(category, merchant, system)
-                self.assertIn(f'Есть размер {requested} {system}', ' '.join(self.reasons(product)))
+                reason = ' '.join(self.reasons(product))
+                label = f'Ваш размер {requested}' if system in {'LETTER', 'WAIST'} else f'Есть размер {requested} {system}'
+                self.assertIn(label, reason)
+                self.assertNotIn('LETTER', reason)
+                self.assertNotIn('WAIST', reason)
 
     def test_unknown_unconfirmed_and_unsupported_direct_calls_never_claim_a_size(self):
         product = self.slot_product('брюки', '46', 'RU')
