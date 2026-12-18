@@ -44,9 +44,21 @@ Map<String, dynamic> _page(List<Map<String, dynamic>> items) => {
 };
 
 class _Api extends FakeApi {
+  Completer<Map<String, dynamic>>? delayedDetail;
   final calls = <(String?, String?, int?)>[];
   final details = <String>[];
   bool unavailable = false;
+  final saved = <String>[];
+  @override
+  Future<void> outfitsSave(String outfitId) async => saved.add(outfitId);
+
+  @override
+  Future<List<Map<String, dynamic>>> outfitsList({
+    String? scenario,
+    bool savedOnly = false,
+  }) async => [
+    for (final id in saved) {...clothingBase(), 'id': id, 'is_saved': true},
+  ];
   Completer<Map<String, dynamic>>? deferred;
   @override
   Future<Map<String, dynamic>> catalogueDiscovery({
@@ -74,6 +86,7 @@ class _Api extends FakeApi {
   @override
   Future<Map<String, dynamic>> catalogueDiscoveryProduct(String id) async {
     details.add(id);
+    if (delayedDetail != null) return delayedDetail!.future;
     return _pair(id, price: unavailable ? 8900 : 3450.50);
   }
 }
@@ -93,6 +106,7 @@ AppController _controller(_Api api) {
 const accept = ValueKey('catalogue-consent-accept');
 Future<void> _tap(WidgetTester t, Finder f) async {
   await t.ensureVisible(f);
+  await t.pump();
   await t.tap(f);
   await t.pumpAndSettle();
 }
@@ -112,6 +126,44 @@ void main() {
           return null;
         });
   });
+  testWidgets('Late shoe details cannot undo replacement, removal or logout', (
+    t,
+  ) async {
+    final api = _Api();
+    final c = _controller(api);
+    final shoes = c.outfitShoes;
+    final selection = ShoeSelection(clothingBase(), budget: 10000);
+    final key = ShoeBookmarks.outfitKey(c.email, selection)!;
+    for (final action in ['replace', 'remove', 'logout']) {
+      await shoes.setPair(key, ShoeStyle.loafer, Product.fromApi(_pair('a')));
+      api.details.clear();
+      final gate = api.delayedDetail = Completer<Map<String, dynamic>>();
+      final pending = shoes.restore(key, selection);
+      await t.pump();
+      expect(api.details, ['a']);
+      if (action == 'replace') {
+        await shoes.setPair(
+          key,
+          ShoeStyle.loafer,
+          Product.fromApi(_pair('b', price: 3100.15)),
+        );
+      } else if (action == 'remove') {
+        await shoes.remove(key);
+      } else {
+        await c.logout();
+      }
+      gate.complete(_pair('a'));
+      await pending;
+      final pair = shoes.pairFor(key, selection);
+      expect(pair?.id, action == 'replace' ? 'b' : null);
+      expect(
+        ShoeSelection.total(selection.outfit, pair),
+        action == 'replace' ? 7300.15 : 4200,
+      );
+      expect(shoes.hasChoice(key), action == 'replace');
+    }
+  });
+
   test('Style, weather, budget, identity and colour are outfit-specific', () {
     final look = clothingBase();
     final top = look['products']['top'];
@@ -164,7 +216,7 @@ void main() {
   });
 
   testWidgets(
-    'Real pairs are opt-in, priced, rechecked and separate from saved clothing',
+    'Adding a pair saves the outfit, updates the total and preserves verified slots',
     (t) async {
       final api = _Api();
       final c = _controller(api);
@@ -193,18 +245,19 @@ void main() {
       expect(find.byKey(const ValueKey('preview-b')), findsOneWidget);
       expect(find.text('Вместе с одеждой  7650,50 ₽'), findsOneWidget);
       expect(find.text('Система размеров не указана'), findsOneWidget);
-      await _tap(t, find.byKey(const ValueKey('bookmark-pair')));
-      expect(find.text('Забыть пару'), findsOneWidget);
-      await _tap(t, find.text('Открыть пару'));
+      await _tap(t, find.text('Добавить в образ'));
+      expect(api.saved, [look['id']]);
+      expect(find.text('3 вещи · 7650,50 ₽'), findsOneWidget);
+      expect(find.byKey(const ValueKey('preview-b')), findsOneWidget);
+      expect(find.textContaining('ЭСКИЗ'), findsNothing);
+      await _tap(t, find.text('Размер уточните у магазина'));
       expect(find.byType(ProductDetailScreen), findsOneWidget);
       expect(api.details, ['b']);
       await _tap(t, find.byIcon(Icons.arrow_back));
-      await t.pageBack();
-      await t.pumpAndSettle();
       expect(look['products'].containsKey('shoes'), isFalse);
       expect(look['total_price'], 4200);
       api.unavailable = true;
-      await _tap(t, find.textContaining('Подобрать обувь'));
+      await _tap(t, find.text('Заменить пару'));
       expect(find.byKey(accept), findsNothing);
       expect(api.details, ['b', 'b']);
       expect(find.byKey(const ValueKey('preview-b')), findsNothing);
@@ -216,7 +269,143 @@ void main() {
       expect(find.byKey(const ValueKey('preview-trainer')), findsOneWidget);
       await _tap(t, find.text('Туфли'));
       expect(find.text('Пока ничего не найдено'), findsOneWidget);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('2 вещи · 4200 ₽'), findsOneWidget);
+      expect(find.byKey(const ValueKey('preview-b')), findsNothing);
       expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Product checks update the preview and the attached pair', (
+    t,
+  ) async {
+    final api = _Api();
+    final c = _controller(api)..acceptCatalogue();
+    final look = clothingBase();
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: OutfitCard(controller: c, outfit: look),
+          ),
+        ),
+      ),
+    );
+    await _tap(t, find.textContaining('Подобрать обувь'));
+    expect(find.text('Вместе с одеждой  7400 ₽'), findsOneWidget);
+    await _tap(t, find.text('Открыть пару'));
+    await _tap(t, find.byIcon(Icons.arrow_back));
+    expect(find.text('Вместе с одеждой  7650,50 ₽'), findsOneWidget);
+    await _tap(t, find.text('Добавить в образ'));
+    expect(find.text('3 вещи · 7650,50 ₽'), findsOneWidget);
+    api.unavailable = true;
+    await _tap(t, find.text('Размер уточните у магазина'));
+    await _tap(t, find.byIcon(Icons.arrow_back));
+    expect(find.text('2 вещи · 4200 ₽'), findsOneWidget);
+    expect(find.textContaining('Не удалось подтвердить'), findsOneWidget);
+    expect(api.details, ['a', 'a']);
+  });
+
+  testWidgets(
+    'Restore by account and outfit, replace once, remove and reopen',
+    (t) async {
+      final api = _Api();
+      final look = {...clothingBase(), 'is_saved': true};
+      final selection = ShoeSelection(look, budget: 10000);
+      final c = _controller(api);
+      await ShoeBookmarks.put(
+        ShoeBookmarks.outfitKey(c.email, selection)!,
+        ShoeStyle.loafer,
+        'b',
+      );
+      Future<void> show(
+        AppController owner,
+        Map<String, dynamic> outfit,
+      ) async {
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: OutfitCard(controller: owner, outfit: outfit),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      await show(c, {...look, 'id': 'different'});
+      await show(_controller(api)..email = 'other@example.invalid', look);
+      expect(api.details, isEmpty);
+      await show(c, look);
+      expect(api.details, ['b']);
+      expect(find.text('3 вещи · 7650,50 ₽'), findsOneWidget);
+      await _tap(t, find.text('Заменить пару'));
+      await _tap(t, find.byKey(accept));
+      await _tap(t, find.byKey(const ValueKey('pair-a')));
+      await _tap(t, find.byKey(const ValueKey('bookmark-pair')));
+      expect(find.text('3 вещи · 7400 ₽'), findsOneWidget);
+      expect(find.byKey(const ValueKey('preview-a')), findsOneWidget);
+      expect(api.saved, isEmpty);
+      await _tap(t, find.text('Каждый день'));
+      expect(find.text('Итого: 7650,50 ₽'), findsOneWidget);
+      expect(find.textContaining('ЭСКИЗ'), findsNothing);
+      await _tap(t, find.text('Убрать обувь'));
+      expect(find.text('Итого: 4200 ₽'), findsOneWidget);
+      await _tap(t, find.byIcon(Icons.arrow_back));
+      expect(find.text('2 вещи · 4200 ₽'), findsOneWidget);
+      await ShoeBookmarks.put(
+        ShoeBookmarks.outfitKey(c.email, selection)!,
+        ShoeStyle.loafer,
+        'a',
+      );
+      api.unavailable = true;
+      await show(_controller(api), look);
+      expect(api.details.last, 'a');
+      expect(find.text('2 вещи · 4200 ₽'), findsOneWidget);
+      expect(find.textContaining('Не удалось подтвердить'), findsOneWidget);
+      await _tap(t, find.text('Убрать обувь'));
+      api.unavailable = false;
+      await show(_controller(api), look);
+      expect(find.text('2 вещи · 4200 ₽'), findsOneWidget);
+      expect(find.textContaining('ЭСКИЗ'), findsOneWidget);
+      expect(find.text('Заменить пару'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'A legacy bookmark requires explicit addition and survives a restart',
+    (t) async {
+      final api = _Api();
+      final c = _controller(api);
+      final look = clothingBase();
+      final selection = ShoeSelection(look, budget: 10000);
+      await ShoeBookmarks.put(
+        ShoeBookmarks.keyFor(c.email, selection)!,
+        ShoeStyle.loafer,
+        'b',
+      );
+      Widget page(AppController owner) => MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: OutfitCard(controller: owner, outfit: look),
+          ),
+        ),
+      );
+      await t.pumpWidget(page(c));
+      await t.pumpAndSettle();
+      expect(api.details, isEmpty);
+      expect(find.textContaining('ЭСКИЗ'), findsOneWidget);
+      await _tap(t, find.textContaining('Подобрать обувь'));
+      await _tap(t, find.byKey(accept));
+      expect(find.byKey(const ValueKey('preview-b')), findsOneWidget);
+      await _tap(t, find.text('Добавить в образ'));
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpWidget(page(_controller(api)));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('preview-b')), findsOneWidget);
+      expect(find.text('3 вещи · 7650,50 ₽'), findsOneWidget);
     },
   );
 

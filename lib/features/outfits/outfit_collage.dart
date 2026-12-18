@@ -6,7 +6,7 @@ import 'outfit_presentation.dart';
 import 'shoe_sketch.dart';
 import 'shoe_styling.dart';
 
-/// The optional catalogue preview is transient and never mutates the outfit.
+/// Both a preview and an explicit choice can fill the sketch slot.
 class OutfitCollage extends StatelessWidget {
   const OutfitCollage({
     super.key,

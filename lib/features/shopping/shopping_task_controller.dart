@@ -308,6 +308,35 @@ class ShoppingTaskController extends ChangeNotifier {
     );
   }
 
+  Map<String, dynamic>? outfitById(String id) =>
+      (result?['outfits'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .where((row) => row['id'] == id)
+          .firstOrNull;
+
+  Map<String, dynamic> _withSavedState(
+    Map<String, dynamic> current,
+    String outfitId,
+    bool saved,
+  ) => {
+    ...current,
+    'outfits': [
+      for (final row in current['outfits'] as List? ?? [])
+        if (row['id'] == outfitId)
+          {...row as Map<String, dynamic>, 'is_saved': saved}
+        else
+          row,
+    ],
+  };
+
+  /// A user can remove the outfit in Saved while this task stays open.
+  void syncOutfitSaved(String id, bool saved) {
+    final row = outfitById(id);
+    if (row == null || row['is_saved'] == saved) return;
+    result = _withSavedState(result!, id, saved);
+    notifyListeners();
+  }
+
   Future<void> saveOutfit(String outfitId) async {
     final current = result;
     if (current == null) return;
@@ -317,16 +346,7 @@ class ShoppingTaskController extends ChangeNotifier {
         outfitId,
         current['version'] as int,
       );
-      return {
-        ...current,
-        'outfits': [
-          for (final row in current['outfits'] as List? ?? [])
-            if (row['id'] == outfitId)
-              {...row as Map<String, dynamic>, 'is_saved': true}
-            else
-              row,
-        ],
-      };
+      return _withSavedState(current, outfitId, true);
     });
   }
 

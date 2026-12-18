@@ -40,6 +40,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   late String _category;
   late ShoeStyle _style;
   String? _bookmarkedId;
+  String? _legacyId;
   ShoeStyle? _bookmarkedStyle;
   String? _bookmarkKey;
   bool _savingPair = false;
@@ -151,16 +152,23 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       _loading = true;
     });
     if (selection != null) {
-      final key = ShoeBookmarks.keyFor(widget.controller.email, selection);
+      final key = ShoeBookmarks.outfitKey(widget.controller.email, selection);
       _bookmarkKey = key;
       if (key != null) {
         final generation = _request;
-        final saved = await ShoeBookmarks.read(key, selection);
+        final attached = await ShoeBookmarks.read(key, selection);
+        final saved =
+            attached ??
+            await ShoeBookmarks.read(
+              ShoeBookmarks.keyFor(widget.controller.email, selection)!,
+              selection,
+            );
         if (!mounted || !_hasCurrentConsent || generation != _request) return;
         if (saved != null) {
           _style = saved.$1;
           _bookmarkedStyle = _style;
-          _bookmarkedId = saved.$2;
+          _bookmarkedId = attached?.$2;
+          _legacyId = attached == null ? saved.$2 : null;
         }
       }
     }
@@ -176,24 +184,30 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         !_products.contains(pair)) {
       return;
     }
-    final id = pair.id == _bookmarkedId ? null : pair.id;
+    final removing = pair.id == _bookmarkedId;
+    final selection = widget.shoeSelection!;
+    final controller = widget.controller;
     final style = _style;
     setState(() => _savingPair = true);
     try {
-      await ShoeBookmarks.put(key, style, id);
-      if (mounted && _hasCurrentConsent) {
-        setState(() {
-          _bookmarkedId = id;
-          _bookmarkedStyle = id == null ? null : style;
-          _pairMissing = false;
-        });
+      if (!removing &&
+          (!selection.accepts(pair, style) ||
+              !await controller.ensureOutfitSaved(selection.outfit))) {
+        throw StateError('Outfit not saved');
+      }
+      if (!mounted || !_hasCurrentConsent) return;
+      await controller.outfitShoes.setPair(key, style, removing ? null : pair);
+      if (mounted &&
+          _hasCurrentConsent &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
       }
     } catch (_) {
       if (mounted && _hasCurrentConsent) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Не удалось запомнить выбор на телефоне. Повторите ещё раз.',
+              'Не удалось обновить обувь в образе. Повторите ещё раз.',
             ),
           ),
         );
@@ -295,7 +309,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         throw const FormatException('Invalid catalogue cursor');
       }
       final merged = [..._products];
-      final savedId = _bookmarkedId;
+      final savedId = _bookmarkedId ?? _legacyId;
       var missing = false;
       if (!more &&
           selection != null &&
@@ -312,6 +326,13 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
             // A stale local bookmark should never block browsing fresh offers.
           }
           if (!mounted || !_hasCurrentConsent || request != _request) return;
+        }
+        if (_bookmarkedId == savedId) {
+          widget.controller.outfitShoes.rechecked(
+            _bookmarkKey!,
+            savedId,
+            saved,
+          );
         }
         if (saved != null &&
             saved.id == savedId &&
@@ -367,6 +388,33 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
   void _openProduct(Product product) {
     if (!mounted || !_hasCurrentConsent) return;
     FocusScope.of(context).unfocus();
+    final selection = widget.shoeSelection;
+    final request = _request;
+    final index = _products.indexOf(product);
+    final wasMissing = _pairMissing;
+    void updatePair(Product? latest) {
+      if (!mounted ||
+          !_hasCurrentConsent ||
+          request != _request ||
+          selection == null ||
+          index < 0) {
+        return;
+      }
+      if (product.id == _bookmarkedId) {
+        widget.controller.outfitShoes.rechecked(
+          _bookmarkKey!,
+          product.id,
+          latest,
+        );
+      }
+      final valid = latest != null && selection.accepts(latest, _style);
+      setState(() {
+        _products.removeWhere((item) => item.id == product.id);
+        if (valid) _products.insert(index, latest);
+        _pairMissing = !valid || (wasMissing && product.id != _bookmarkedId);
+      });
+    }
+
     // Discovery deliberately does not emit recommendation/Taste events.
     Navigator.push(
       context,
@@ -374,6 +422,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         builder: (_) => ProductDetailScreen(
           controller: widget.controller,
           card: FeedCard(product: product, reason: ''),
+          onCatalogueChecked: selection == null ? null : updatePair,
           eventMeta: const {'surface': 'catalogue_discovery'},
         ),
       ),

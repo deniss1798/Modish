@@ -7,6 +7,8 @@ import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/modish_widgets.dart';
 import 'outfit_collage.dart';
 import 'shoe_action.dart';
+import 'shoe_styling.dart';
+import '../products/models.dart' as prod;
 import 'outfit_detail_screen.dart';
 import 'outfit_presentation.dart';
 
@@ -219,15 +221,23 @@ class OutfitCard extends StatelessWidget {
   final EdgeInsets padding;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => OutfitShoeBuilder(
+    controller: controller,
+    outfit: outfit,
+    builder: (pair) => _content(context, pair),
+  );
+
+  Widget _content(BuildContext context, prod.Product? pair) {
     final scenario = '${outfit['style_direction'] ?? ''}';
     final title = '${outfit['title'] ?? outfitScenarioLabel(scenario)}';
-    final total = formatPriceAmount((outfit['total_price'] as num?) ?? 0);
+    final total = formatPriceAmount(ShoeSelection.total(outfit, pair));
     final products = outfit['products'] as Map? ?? {};
-    final filled = outfitSlots(
-      Map<String, dynamic>.from(products),
-      includeMissingShoes: false,
-    ).where((slot) => products[slot.$1] is Map).length;
+    final filled =
+        outfitSlots(
+          Map<String, dynamic>.from(products),
+          includeMissingShoes: false,
+        ).where((slot) => products[slot.$1] is Map).length +
+        (pair == null ? 0 : 1);
     final noun = switch (filled) {
       1 => 'вещь',
       2 || 3 || 4 => 'вещи',
@@ -255,6 +265,7 @@ class OutfitCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 OutfitCollage(
+                  preview: pair,
                   outfit: outfit,
                   onShoeTap: ShoeAction.open(context, controller, outfit),
                 ),
@@ -296,7 +307,11 @@ class OutfitCard extends StatelessWidget {
                       ),
                       if (base) ...[
                         const SizedBox(height: 6),
-                        ShoeAction(outfit: outfit, controller: controller),
+                        ShoeAction(
+                          outfit: outfit,
+                          controller: controller,
+                          pair: pair,
+                        ),
                       ],
                     ],
                   ),

@@ -14,6 +14,7 @@ import '../products/product_detail_screen.dart';
 import 'outfit_presentation.dart';
 import 'outfit_collage.dart';
 import 'shoe_action.dart';
+import 'shoe_styling.dart';
 
 class OutfitDetailScreen extends StatefulWidget {
   const OutfitDetailScreen({
@@ -86,7 +87,9 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
   Future<void> _toggleSaved(BuildContext context) async {
     if (_saving || controller.isLoading) return;
     final id = '${outfit['id']}';
-    final saved = _saved;
+    final saved =
+        _saved ||
+        controller.savedOutfits.any((row) => row['id'] == outfit['id']);
     final actionController = controller;
     final session = actionController.navigationSessionEpoch;
     final route = ModalRoute.of(context);
@@ -147,11 +150,21 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => OutfitShoeBuilder(
+    controller: controller,
+    outfit: outfit,
+    builder: (pair) => _content(context, pair),
+  );
+
+  Widget _content(BuildContext context, prod.Product? pair) {
     final scenario = '${outfit['style_direction'] ?? 'Образ'}';
-    final reason = cleanOutfitReason((outfit['reason'] ?? '').toString());
-    final total = formatPriceAmount((outfit['total_price'] as num?) ?? 0);
-    final saved = _saved;
+    final reason = pair == null
+        ? cleanOutfitReason((outfit['reason'] ?? '').toString())
+        : '';
+    final total = formatPriceAmount(ShoeSelection.total(outfit, pair));
+    final saved =
+        _saved ||
+        controller.savedOutfits.any((row) => row['id'] == outfit['id']);
     final pmap = outfit['products'] is Map
         ? Map<String, dynamic>.from(outfit['products'] as Map)
         : <String, dynamic>{};
@@ -195,13 +208,14 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(20),
                   child: OutfitCollage(
+                    preview: pair,
                     outfit: outfit,
                     maxHeight: 260,
                     onShoeTap: ShoeAction.open(context, controller, outfit),
                   ),
                 ),
                 const SizedBox(height: 12),
-                ShoeAction(outfit: outfit, controller: controller),
+                ShoeAction(outfit: outfit, controller: controller, pair: pair),
               ],
               const SizedBox(height: 16),
               ..._slots.map((slot) {
@@ -264,7 +278,7 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
               PrimaryButton(
                 label: 'Открыть вещи в магазинах',
                 icon: Icons.shopping_bag_outlined,
-                onPressed: () => _buyAll(context),
+                onPressed: () => _buyAll(context, pair),
               ),
               const SizedBox(height: 10),
               SecondaryButton(
@@ -333,10 +347,11 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
     );
   }
 
-  Future<void> _buyAll(BuildContext context) async {
+  Future<void> _buyAll(BuildContext context, prod.Product? pair) async {
     final pmap = outfit['products'] is Map
         ? Map<String, dynamic>.from(outfit['products'] as Map)
         : <String, dynamic>{};
+    if (pair != null) pmap['shoes'] = {'id': pair.id, 'price': pair.price};
     var opened = 0;
     var changed = false;
     final session = controller.api.sessionEpoch;
@@ -350,7 +365,10 @@ class _OutfitDetailScreenState extends State<OutfitDetailScreen> {
         if (await openMerchantLink(
           controller.api,
           id,
-          surface: 'outfit_detail',
+          surface: pair != null && slot.$1 == 'shoes'
+              ? 'catalogue_discovery'
+              : 'outfit_detail',
+          recordRecommendationEvent: pair == null || slot.$1 != 'shoes',
           expectedPrice: p['price'] is num ? p['price'] as num : null,
         )) {
           opened++;

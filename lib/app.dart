@@ -11,6 +11,7 @@ import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/modish_widgets.dart';
 import 'features/auth/auth_screen.dart';
+import 'features/outfits/outfit_shoes.dart';
 import 'features/onboarding/analysis_screen.dart';
 import 'features/onboarding/fit_quiz_screen.dart';
 import 'features/onboarding/intro_onboarding_screen.dart';
@@ -184,6 +185,7 @@ class AppController extends ChangeNotifier {
   }
 
   late final ApiClient api;
+  late final outfitShoes = OutfitShoes(api);
   final bool _ownsApi;
   late final VoidCallback _unauthorizedHandler;
   late final Future<void> Function(String, String?) _sessionChangedHandler;
@@ -1335,6 +1337,7 @@ class AppController extends ChangeNotifier {
       api.onSessionChanged = null;
     }
     if (_ownsApi) api.dispose();
+    outfitShoes.dispose();
     shoppingTask.dispose();
     super.dispose();
   }
@@ -1409,6 +1412,7 @@ class AppController extends ChangeNotifier {
 
   /// One boundary for all account-owned state and in-flight read generations.
   void _resetAccountState() {
+    outfitShoes.clear();
     _sessionGeneration++;
     _invalidateSecondaryReads();
     _busyOperations.clear();
@@ -1766,6 +1770,28 @@ class AppController extends ChangeNotifier {
 
   /// Returns whether the server confirmed the mutation. A subsequent list
   /// refresh can fail independently; that must not invite a duplicate save.
+  Future<bool> ensureOutfitSaved(Map<String, dynamic> outfit) async {
+    final id = outfit['id'] as String;
+    if (savedOutfits.any((row) => row['id'] == id)) return true;
+    final intent = shoppingTask.outfitById(id);
+    if (intent != null && intent['is_saved'] != true) {
+      final generation = _sessionGeneration;
+      await shoppingTask.saveOutfit(id);
+      if (!_isCurrentSession(generation) ||
+          shoppingTask.outfitById(id)?['is_saved'] != true) {
+        return false;
+      }
+      _invalidateSecondaryReads();
+      _applyConfirmedOutfitSave(id, true);
+      notifyListeners();
+      await refreshSavedItems();
+      return _isCurrentSession(generation);
+    }
+    final current = outfits.where((row) => row['id'] == id).firstOrNull;
+    if ((current ?? intent ?? outfit)['is_saved'] == true) return true;
+    return saveOutfit(id);
+  }
+
   Future<bool> saveOutfit(String outfitId) async {
     final generation = _sessionGeneration;
     var confirmed = false;
@@ -1795,6 +1821,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _applyConfirmedOutfitSave(String outfitId, bool saved) {
+    shoppingTask.syncOutfitSaved(outfitId, saved);
     outfits = [
       for (final row in outfits)
         if (row['id'] == outfitId) {...row, 'is_saved': saved} else row,
@@ -1804,12 +1831,10 @@ class AppController extends ChangeNotifier {
         if (row['id'] != outfitId) row,
     ];
     if (saved) {
-      for (final row in outfits) {
-        if (row['id'] == outfitId) {
-          savedOutfits = [...savedOutfits, row];
-          break;
-        }
-      }
+      final row =
+          outfits.where((row) => row['id'] == outfitId).firstOrNull ??
+          shoppingTask.outfitById(outfitId);
+      if (row != null) savedOutfits = [...savedOutfits, row];
     }
   }
 

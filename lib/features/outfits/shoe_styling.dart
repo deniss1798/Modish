@@ -25,7 +25,11 @@ class ShoeSelection {
   final Map<String, dynamic> outfit;
   final int? maxPrice;
   final List<ShoeStyle> styles;
-  num get clothingPrice => (outfit['total_price'] as num?) ?? 0;
+
+  static num total(Map<String, dynamic> outfit, Product? pair) {
+    final base = (outfit['total_price'] as num?) ?? 0;
+    return ((base * 100).round() + ((pair?.price ?? 0) * 100).round()) / 100;
+  }
 
   static int? remainingBudget(Map<String, dynamic> outfit, num? budget) {
     final total = outfit['total_price'];

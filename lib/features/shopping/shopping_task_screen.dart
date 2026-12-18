@@ -11,6 +11,7 @@ import '../catalog/discovery_screen.dart';
 import '../catalog/search_screen.dart';
 import '../outfits/outfit_presentation.dart';
 import '../outfits/shoe_action.dart';
+import '../outfits/shoe_styling.dart';
 import '../products/models.dart';
 import '../products/product_detail_screen.dart';
 import 'visible_task_product.dart';
@@ -1000,6 +1001,19 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
   }
 
   Widget _outfit(Map<String, dynamic> outfit) {
+    final result = widget.controller.shoppingTask.result;
+    final budget =
+        result?['effective_budget_max'] as num? ??
+        result?['constraints']?['budget_max'] as num?;
+    return OutfitShoeBuilder(
+      controller: widget.controller,
+      outfit: outfit,
+      budget: budget,
+      builder: (pair) => _outfitCard(outfit, pair, budget),
+    );
+  }
+
+  Widget _outfitCard(Map<String, dynamic> outfit, Product? pair, num? budget) {
     const labels = {
       'top': 'Верх',
       'bottom': 'Низ',
@@ -1015,18 +1029,19 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (isClothingBaseOutfit(outfit))
+            if (pair == null && isClothingBaseOutfit(outfit))
               const Text(
                 'Основа образа · без обуви',
                 style: AppTextStyles.bodyMuted,
               ),
             Text(
-              'Итого ${formatPriceAmount((outfit['total_price'] as num?) ?? 0)} ₽',
+              'Итого ${formatPriceAmount(ShoeSelection.total(outfit, pair))} ₽',
               style: AppTextStyles.sectionTitle,
             ),
             const SizedBox(height: 8),
             const Text('Без учёта доставки', style: AppTextStyles.caption),
-            Text('${outfit['reason'] ?? ''}', style: AppTextStyles.caption),
+            if (pair == null)
+              Text('${outfit['reason'] ?? ''}', style: AppTextStyles.caption),
             for (final entry in products.entries)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
@@ -1147,9 +1162,8 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                 outfit: outfit,
                 controller: widget.controller,
                 hasSketch: false,
-                budget:
-                    task.result?['effective_budget_max'] as num? ??
-                    task.result?['constraints']?['budget_max'] as num?,
+                budget: budget,
+                pair: pair,
               ),
             const SizedBox(height: 12),
             if (products.length > 1)

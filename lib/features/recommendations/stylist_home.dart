@@ -10,6 +10,8 @@ import '../outfits/outfits_screen.dart';
 import '../outfits/outfit_detail_screen.dart';
 import '../outfits/outfit_presentation.dart';
 import '../outfits/shoe_action.dart';
+import '../outfits/shoe_styling.dart';
+import '../products/models.dart' as prod;
 import '../products/product_detail_screen.dart';
 import '../shopping/shopping_task_screen.dart';
 import 'feed_screen.dart';
@@ -176,7 +178,13 @@ class _StylistHomeState extends State<StylistHome> {
     );
   }
 
-  Widget _hero(Map<String, dynamic> look) {
+  Widget _hero(Map<String, dynamic> look) => OutfitShoeBuilder(
+    controller: c,
+    outfit: look,
+    builder: (pair) => _lookCard(look, pair),
+  );
+
+  Widget _lookCard(Map<String, dynamic> look, prod.Product? pair) {
     final base = isClothingBaseOutfit(look);
     final shops = (look['products'] as Map).values
         .whereType<Map>()
@@ -184,6 +192,7 @@ class _StylistHomeState extends State<StylistHome> {
         .whereType<String>()
         .where((s) => s.trim().isNotEmpty)
         .toSet();
+    if (pair != null && pair.shopLabel.isNotEmpty) shops.add(pair.shopLabel);
     void open() => Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => OutfitDetailScreen(controller: c, outfit: look),
@@ -199,6 +208,7 @@ class _StylistHomeState extends State<StylistHome> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             OutfitCollage(
+              preview: pair,
               outfit: look,
               maxHeight: 282,
               onShoeTap: base ? ShoeAction.open(context, c, look) : null,
@@ -208,7 +218,7 @@ class _StylistHomeState extends State<StylistHome> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (base) ...[
+                  if (base && pair == null) ...[
                     Text(
                       'ОСНОВА ОБРАЗА',
                       style: AppTextStyles.caption.copyWith(
@@ -232,11 +242,11 @@ class _StylistHomeState extends State<StylistHome> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${formatPriceAmount(look['total_price'] as num)} ₽',
+                              '${formatPriceAmount(ShoeSelection.total(look, pair))} ₽',
                               style: AppTextStyles.price,
                             ),
                             Text(
-                              base
+                              base && pair == null
                                   ? 'Одежда без доставки'
                                   : 'Без учёта доставки',
                               style: AppTextStyles.caption,
@@ -245,7 +255,7 @@ class _StylistHomeState extends State<StylistHome> {
                         ),
                       ),
                       IconButton.filled(
-                        tooltip: base
+                        tooltip: base && pair == null
                             ? 'Открыть основу образа'
                             : 'Открыть образ',
                         onPressed: open,
@@ -259,7 +269,7 @@ class _StylistHomeState extends State<StylistHome> {
                   ),
                   if (base) ...[
                     const SizedBox(height: 12),
-                    ShoeAction(outfit: look, controller: c),
+                    ShoeAction(outfit: look, controller: c, pair: pair),
                   ],
                 ],
               ),

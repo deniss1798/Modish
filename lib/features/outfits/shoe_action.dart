@@ -4,8 +4,81 @@ import '../../core/presentation/price_format.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../catalog/discovery_screen.dart';
+import '../../core/widgets/product_image.dart';
+import '../products/models.dart';
+import '../products/product_detail_screen.dart';
+import '../catalog/shoe_bookmarks.dart';
 import 'outfit_presentation.dart';
 import 'shoe_styling.dart';
+
+class OutfitShoeBuilder extends StatefulWidget {
+  const OutfitShoeBuilder({
+    super.key,
+    required this.controller,
+    required this.outfit,
+    required this.builder,
+    this.budget,
+  });
+  final AppController controller;
+  final Map<String, dynamic> outfit;
+  final Widget Function(Product?) builder;
+  final num? budget;
+
+  @override
+  State<OutfitShoeBuilder> createState() => _OutfitShoeBuilderState();
+}
+
+class _OutfitShoeBuilderState extends State<OutfitShoeBuilder> {
+  String? _key;
+  ShoeSelection? _selection;
+  int? _session;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void didUpdateWidget(OutfitShoeBuilder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _refresh(previous: oldWidget);
+  }
+
+  void _refresh({OutfitShoeBuilder? previous}) {
+    final c = widget.controller;
+    final selection =
+        c.supportsCatalogueDiscovery && isClothingBaseOutfit(widget.outfit)
+        ? ShoeAction._selection(c, widget.outfit, widget.budget)
+        : null;
+    final key = selection == null
+        ? null
+        : ShoeBookmarks.outfitKey(c.email, selection);
+    final changed =
+        key != _key ||
+        _session != c.navigationSessionEpoch ||
+        previous?.controller != c ||
+        previous?.outfit != widget.outfit ||
+        _selection?.maxPrice != selection?.maxPrice;
+    _session = c.navigationSessionEpoch;
+    _key = key;
+    _selection = selection;
+    if (changed && key != null && selection != null) {
+      c.outfitShoes.restore(key, selection);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selection = _selection;
+    if (selection == null || _key == null) return widget.builder(null);
+    final shoes = widget.controller.outfitShoes;
+    return ListenableBuilder(
+      listenable: shoes,
+      builder: (_, _) => widget.builder(shoes.pairFor(_key, selection)),
+    );
+  }
+}
 
 class ShoeAction extends StatefulWidget {
   const ShoeAction({
@@ -13,10 +86,12 @@ class ShoeAction extends StatefulWidget {
     required this.outfit,
     required this.controller,
     this.budget,
+    required this.pair,
     this.hasSketch = true,
   });
   final num? budget;
   final bool hasSketch;
+  final Product? pair;
   @override
   State<ShoeAction> createState() => _ShoeActionState();
   final Map<String, dynamic> outfit;
@@ -59,6 +134,24 @@ class ShoeAction extends StatefulWidget {
 
 class _ShoeActionState extends State<ShoeAction> {
   bool _ownPair = false;
+  bool _removing = false;
+
+  Future<void> _remove(String key) async {
+    setState(() => _removing = true);
+    try {
+      await widget.controller.outfitShoes.remove(key);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Не удалось убрать пару. Попробуйте ещё раз.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _removing = false);
+    }
+  }
 
   @override
   void didUpdateWidget(ShoeAction oldWidget) {
@@ -76,11 +169,95 @@ class _ShoeActionState extends State<ShoeAction> {
       outfit,
       budget: widget.budget,
     );
-    final maximum = ShoeAction._selection(
-      controller,
-      outfit,
-      widget.budget,
-    ).maxPrice;
+    final selection = ShoeAction._selection(controller, outfit, widget.budget);
+    final maximum = selection.maxPrice;
+    final key = ShoeBookmarks.outfitKey(controller.email, selection);
+    final pair = widget.pair;
+    if (key != null &&
+        controller.supportsCatalogueDiscovery &&
+        controller.outfitShoes.hasChoice(key)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (pair != null)
+            InkWell(
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ProductDetailScreen(
+                    controller: controller,
+                    card: FeedCard(product: pair, reason: ''),
+                    onCatalogueChecked: (latest) =>
+                        controller.outfitShoes.rechecked(key, pair.id, latest),
+                    eventMeta: const {'surface': 'catalogue_discovery'},
+                  ),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    if (!widget.hasSketch) ...[
+                      SizedBox(
+                        width: 64,
+                        height: 76,
+                        child: ProductFillImage(
+                          imageUrl: pair.galleryUrls.first,
+                          fallbackImageUrls: pair.galleryUrls,
+                          showRetry: false,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            [
+                              pair.brand,
+                              pair.title,
+                            ].where((s) => s.isNotEmpty).join(' · '),
+                            style: AppTextStyles.body,
+                          ),
+                          Text(
+                            '${formatPriceAmount(pair.price)} ₽',
+                            style: AppTextStyles.body,
+                          ),
+                          const Text(
+                            'Размер уточните у магазина',
+                            style: AppTextStyles.caption,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right, color: AppColors.muted),
+                  ],
+                ),
+              ),
+            )
+          else
+            const Text(
+              'Не удалось подтвердить наличие или цену пары в вашем бюджете. В сумме только одежда.',
+              style: AppTextStyles.bodyMuted,
+            ),
+          Wrap(
+            spacing: 8,
+            children: [
+              if (onTap != null)
+                TextButton(
+                  onPressed: _removing ? null : onTap,
+                  child: const Text('Заменить пару'),
+                ),
+              TextButton(
+                onPressed: _removing ? null : () => _remove(key),
+                child: const Text('Убрать обувь'),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
     if (_ownPair) {
       return TextButton.icon(
         onPressed: () => setState(() => _ownPair = false),

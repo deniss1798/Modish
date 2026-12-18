@@ -18,11 +18,13 @@ class ProductDetailScreen extends StatefulWidget {
     required this.controller,
     required this.card,
     this.eventMeta = const {},
+    this.onCatalogueChecked,
   });
 
   final AppController controller;
   final prod.FeedCard card;
   final Map<String, dynamic> eventMeta;
+  final ValueChanged<prod.Product?>? onCatalogueChecked;
 
   @override
   State<ProductDetailScreen> createState() => _ProductDetailScreenState();
@@ -133,7 +135,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       }
       final latestProduct = prod.Product.fromApi(m);
       if (_catalogueDiscovery &&
-          (!latestProduct.catalogueDiscovery ||
+          (latestProduct.id != _card.product.id ||
+              !latestProduct.catalogueDiscovery ||
               latestProduct.sizeVerification != 'not_verified')) {
         throw const FormatException('Missing catalogue product metadata');
       }
@@ -166,7 +169,10 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
             : ApiClient.formatError(e);
         _refreshing = false;
       });
+      if (_catalogueDiscovery) widget.onCatalogueChecked?.call(null);
+      return;
     }
+    if (_catalogueDiscovery) widget.onCatalogueChecked?.call(_card.product);
   }
 
   @override

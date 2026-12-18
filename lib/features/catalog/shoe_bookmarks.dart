@@ -9,7 +9,20 @@ class ShoeBookmarks {
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
 
-  static String? keyFor(String account, ShoeSelection selection) {
+  static String? keyFor(String account, ShoeSelection selection) =>
+      _key(account, selection, null);
+
+  static String? outfitKey(String account, ShoeSelection selection) {
+    final id = selection.outfit['id'];
+    if (id is! String || id.trim().isEmpty) return null;
+    return _key(account, selection, id);
+  }
+
+  static String? _key(
+    String account,
+    ShoeSelection selection,
+    String? outfitId,
+  ) {
     final products = selection.outfit['products'] as Map? ?? {};
     final ids =
         products.values.whereType<Map>().map((p) => '${p['id'] ?? ''}').toList()
@@ -17,10 +30,11 @@ class ShoeBookmarks {
     if (account.trim().isEmpty || ids.isEmpty || ids.contains('')) return null;
     final identity = [
       account.trim().toLowerCase(),
-      selection.outfit['style_direction'],
+      if (outfitId != null) outfitId else selection.outfit['style_direction'],
       ...ids,
     ];
-    return 'modish_shoe_v1_${base64Url.encode(utf8.encode(jsonEncode(identity)))}';
+    final version = outfitId == null ? 1 : 2;
+    return 'modish_shoe_v${version}_${base64Url.encode(utf8.encode(jsonEncode(identity)))}';
   }
 
   static Future<(ShoeStyle, String)?> read(

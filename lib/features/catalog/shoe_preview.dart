@@ -9,8 +9,7 @@ import '../outfits/shoe_styling.dart';
 import '../products/models.dart';
 import 'catalogue_widgets.dart';
 
-/// Route-local comparison. The preview has no write path to saved looks,
-/// the taste profile, or the personalized feed.
+/// Only the explicit action attaches a pair. Browsing does not change the look.
 class ShoePreview extends StatefulWidget {
   const ShoePreview({
     super.key,
@@ -168,38 +167,37 @@ class _ShoePreviewState extends State<ShoePreview> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Вместе с одеждой  ${formatPriceAmount(selection.clothingPrice + pair.price)} ₽',
+              'Вместе с одеждой  ${formatPriceAmount(ShoeSelection.total(selection.outfit, pair))} ₽',
               style: AppTextStyles.body,
             ),
             const SizedBox(height: 12),
             MerchantSizeSummary(product: pair),
             const SizedBox(height: 16),
-            PrimaryButton(
-              label: 'Открыть пару',
-              icon: Icons.arrow_outward,
-              onPressed: () => widget.onOpen(pair),
-            ),
-            const SizedBox(height: 8),
             if (widget.onBookmark != null) ...[
-              SecondaryButton(
+              PrimaryButton(
                 key: const ValueKey('bookmark-pair'),
                 label: widget.saving
                     ? 'Сохраняем…'
                     : pair.id == widget.bookmarkedId
-                    ? 'Забыть пару'
+                    ? 'Убрать обувь'
                     : widget.bookmarkedId == null
-                    ? 'Запомнить пару'
-                    : 'Заменить выбранную пару',
+                    ? 'Добавить в образ'
+                    : 'Заменить пару',
                 onPressed: widget.saving
                     ? null
                     : () => widget.onBookmark!(pair),
               ),
               const SizedBox(height: 8),
             ],
+            SecondaryButton(
+              label: 'Открыть пару',
+              onPressed: () => widget.onOpen(pair),
+            ),
+            const SizedBox(height: 8),
             Text(
               widget.onBookmark == null
                   ? 'В сохранённый образ входит только одежда.'
-                  : 'Выбор хранится на этом телефоне. Откройте «Подобрать обувь» снова, чтобы увидеть пару с этими вещами.',
+                  : 'Образ появится в «Сохранённом». Обувь видна на этом телефоне. При открытии проверим цену и наличие.',
               style: AppTextStyles.bodyMuted,
             ),
           ],
