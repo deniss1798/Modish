@@ -52,7 +52,11 @@ def _flat_list_matches_any(values: tuple[str, ...], tokens: tuple[str, ...]):
 
 def _may_match_any_confirmed_size(product, fit):
     choices = _confirmed_size_choices(fit)
-    if choices is None:
+    return _may_match_tokens(product, _requested_tokens(choices) if choices is not None else None)
+
+
+def _may_match_tokens(product, tokens):
+    if tokens is None:
         return True  # Preserve the existing path for malformed legacy profiles.
     values = product.available_sizes
     if isinstance(values, str):
@@ -61,10 +65,43 @@ def _may_match_any_confirmed_size(product, fit):
         return True  # Do not consume or reinterpret other legacy containers.
     # Key current values rather than list identity: untracked in-place JSON
     # mutations must be as visible as they are to the full ORM admission path.
-    return _flat_list_matches_any(tuple(str(value) for value in values), _requested_tokens(choices))
+    return _flat_list_matches_any(tuple(str(value) for value in values), tokens)
 
 
-def iter_size_candidates(db, query, fit, *, batch_size=200, diagnostics=None):
+def ordered_outfit_candidates(db, scope, ordered, fit):
+    """Sort only size-plausible rows within a read-only request snapshot.
+
+    Preserve the original category query and tie breaks. Fall back to the
+    streamed path if the ID list would grow past the per-category bound.
+    """
+    from ..garment_roles import product_role
+    projection = scope.with_only_columns(Product.id, Product.title, Product.category,
+        Product.category_name, Product.subcategory, Product.source, Product.brand,
+        Product.external_id, Product.available_sizes, maintain_column_froms=True)
+    loaded = {value.id: value for value in db.identity_map.values() if isinstance(value, Product)}
+    choices = _confirmed_size_choices(fit)
+    tokens = _requested_tokens(choices) if choices is not None else None
+    ids = []
+    with db.execute(projection.execution_options(yield_per=500)) as rows:
+        for row in rows:
+            check_ranking_budget(db)
+            product = loaded.get(row.id, row)
+            if not _may_match_tokens(product, tokens) or product_role(product) == 'outerwear':
+                continue
+            label, system = requested_size_for_product(fit, product)
+            if may_match_flat_size(product, label, requested_system=system):
+                ids.append(row.id)
+                if len(ids) > 8192:
+                    break
+    if len(ids) > 8192:
+        yield from iter_size_candidates(db, ordered, fit)
+    elif ids:
+        check_ranking_budget(db)
+        with db.scalars(ordered.where(Product.id.in_(ids)).execution_options(yield_per=200)) as rows:
+            yield from rows
+
+
+def iter_size_candidates(db, query, fit, *, batch_size=200, diagnostics=None, on_size_rejected=None):
     check_ranking_budget(db)
     if not 1 <= batch_size <= 500:
         raise ValueError('batch_size must be between 1 and 500')
@@ -90,7 +127,7 @@ def iter_size_candidates(db, query, fit, *, batch_size=200, diagnostics=None):
         # now-forbidden row into the shortlist between the two reads.
         # Pagination already chose the projected IDs. Applying its offset to
         # this smaller batch again would silently drop those same candidates.
-        hydrate_query = query.limit(None).offset(None).where(Product.id.in_(pending))
+        hydrate_query = query.limit(None).offset(None).order_by(None).where(Product.id.in_(pending))
         with db.scalars(hydrate_query) as rows:
             products = {product.id: product for product in rows}
         for pid in pending:
@@ -98,16 +135,27 @@ def iter_size_candidates(db, query, fit, *, batch_size=200, diagnostics=None):
             if product is not None:
                 yield product
 
+    # Rebuild the union only when control returns from the caller. The
+    # per-product brand/role gate and full stock check still run below.
+    def tokens():
+        choices = _confirmed_size_choices(fit)
+        return _requested_tokens(choices) if choices is not None else None
+
+    wanted = tokens()
     with db.execute(projection.execution_options(yield_per=500)) as rows:
         for row in rows:
             check_ranking_budget(db)
             evidence = loaded.get(row.id, row)
-            if not _may_match_any_confirmed_size(evidence, fit):
+            if not _may_match_tokens(evidence, wanted):
+                if on_size_rejected is not None:
+                    on_size_rejected()
                 if diagnostics is not None:
                     diagnostics.size_rejected = True
                 continue
             requested, system = requested_size_for_product(fit, evidence)
             if not may_match_flat_size(evidence, requested, requested_system=system):
+                if on_size_rejected is not None:
+                    on_size_rejected()
                 if diagnostics is not None:
                     diagnostics.size_rejected = True
                 continue
@@ -115,5 +163,6 @@ def iter_size_candidates(db, query, fit, *, batch_size=200, diagnostics=None):
             if len(pending) == batch_size:
                 yield from hydrate()
                 pending.clear()
+                wanted = tokens()
         if pending:
             yield from hydrate()

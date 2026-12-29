@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from functools import lru_cache
 import re
 from typing import Any
 
@@ -115,6 +116,12 @@ def build_product_dna(product: Any) -> dict[str, Any]:
   return _build_product_dna(product, TAXONOMY)
 
 
+@lru_cache(maxsize=512)
+def _merchant_key(key: str) -> str:
+  # Merchant column names recur across every size and colour of an item.
+  return normalize_text(key).replace(" ", "_").removeprefix("param_")
+
+
 def _raw_evidence(product: Any, dimensions) -> dict[str, list[tuple[str, str]]]:
   """Index each raw key once, retaining container/key order and provenance."""
   keys = {}
@@ -128,7 +135,7 @@ def _raw_evidence(product: Any, dimensions) -> dict[str, list[tuple[str, str]]]:
     if not isinstance(raw, dict):
       continue
     for key in sorted(raw, key=str):
-      normalized_key = normalize_text(str(key)).replace(" ", "_").removeprefix("param_")
+      normalized_key = _merchant_key(str(key))
       targets = keys.get(normalized_key)
       if not targets:
         continue

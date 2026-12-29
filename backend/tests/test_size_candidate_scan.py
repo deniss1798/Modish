@@ -62,6 +62,19 @@ class SizeCandidateScanTests(unittest.TestCase):
                 result.append(product.id)
         return result
 
+    def test_ordered_outfit_projection_keeps_scope_sizes_and_ties(self):
+        self.seed([self.row('first'), self.row('late', price=1000),
+                   self.row('coat', title='Пальто', category='верхний_слой'),
+                   self.row('unavailable', is_active=0), self.row('wrong', sizes=['S']),
+                   self.row('second')])
+        query = select(Product).where(Product.is_active == 1)
+        ordered = query.order_by(Product.price, Product.id.desc())
+        result = candidate_scan.ordered_outfit_candidates(self.db, query, ordered, self.fit)
+        self.assertEqual([row.id for row in result], ['late', 'second', 'first'])
+        self.fit.size_profile_json['sizes']['top']['value'] = 'S'
+        result = candidate_scan.ordered_outfit_candidates(self.db, query, ordered, self.fit)
+        self.assertEqual([row.id for row in result], ['wrong'])
+
     def test_wrong_sizes_do_not_hydrate_blobs_and_late_winner_is_not_capped(self):
         self.seed([self.row(f'{i:05}', sizes=['S']) for i in range(1501)] +
                   [self.row('00010-match'), self.row('99999-late')])

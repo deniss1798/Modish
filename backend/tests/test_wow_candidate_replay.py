@@ -69,12 +69,12 @@ class WowCandidateReplayTests(unittest.TestCase):
         fields.update(changes)
         self.db.add(Product(**fields))
 
-    def pool(self, *, user=None, session=None, **kwargs):
+    def pool(self, *, user=None, session=None, scenario='daily', **kwargs):
         user = self.user if user is None else user
         session = self.session if session is None else session
         evaluations = {}
         rows = activation.candidate_pool(self.db, user, session,
-            context=context_for('daily'), outfit_scenario='daily',
+            context=context_for(scenario), outfit_scenario=scenario,
             taste_features={('material', 'silk'): (1.0, 1.0)},
             outfit_evaluations=evaluations, **kwargs)
         return [(row.id, evaluations[row]) for row in rows]
@@ -122,6 +122,22 @@ class WowCandidateReplayTests(unittest.TestCase):
             exposed = self.assert_full_catalogue_parity(
                 outfit_excluded_keys=product_identity_keys(later_alias))
             self.assertIn('zz-alias-unblocked', [pid for pid, _ in exposed])
+
+    def test_shared_admission_keeps_scenario_filter_and_scores_separate(self):
+        # Capture the restrictive scenario first. Daily must still see items
+        # rejected for evening and must recompute its own contextual scores.
+        self.add('casual-only', 'top', title='Футболка с принтом', category='футболки', price=350)
+        self.db.commit()
+        self.db.info['recommendation_as_of'] = datetime.now(timezone.utc)
+        daily = self.pool(scenario='daily')
+        evening = self.pool(scenario='evening')
+        self.assertIn('casual-only', dict(daily))
+        self.assertNotEqual(daily, evening)
+        with self.scope(scenarios=('daily', 'evening')):
+            self.assertEqual(self.pool(scenario='evening'), evening)
+            with patch.object(activation, 'iter_size_candidates', side_effect=AssertionError('repeated scan')):
+                self.assertEqual(self.pool(scenario='daily'), daily)
+                self.assertEqual(self.pool(scenario='evening'), evening)
 
     def test_small_replay_limit_preserves_full_catalogue_and_late_candidates(self):
         with self.scope(limit=2):

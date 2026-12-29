@@ -221,11 +221,13 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
             conditions=base_conditions, hidden=hidden, hidden_keys=keys, fit=fit, session=session,
             rules=rules, filters=filters, context=context):
         return []
+    from .catalog.stock_freshness import availability_snapshot
     from .wow_candidate_replay import candidate_replay_plan, capture_candidate_replay, finish_candidate_replay
     replay, capture = candidate_replay_plan(db, user, scenario=outfit_scenario,
         context=context, hidden=hidden, keys=keys, stable_conditions=stable_conditions,
         restrict_categories=restrict_categories, filters=filters, source=source,
         required_roles=required_roles, scorer=scorer)
+    cohort = replay if replay is not None else capture[1] if capture is not None else None
     vocabulary = ([] if replay is not None else
         db.execute(select(Product.category, Product.category_name).where(*base_conditions).distinct()).all())
     category_values = {category: (set(), set()) for category in CATEGORIES}
@@ -250,15 +252,30 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
         best = []
         affordable = AffordableCandidates(limit=50) if outfit_scenario is not None else None
         # Close the thin cursor even when the nonsemantic category is full.
-        candidates = ((product for product in replay.rows.get(category, ())) if replay is not None
-            else iter_size_candidates(db, query, fit, diagnostics=diagnostics))
+        if replay is not None:
+            candidates = (product for product in replay.rows.get(category, ()))
+        elif (outfit_scenario and db.info.get('recommendation_read_only') and diagnostics is None
+              and db.get_bind().dialect.name == 'postgresql' and not db.dirty):
+            from .catalog.candidate_scan import ordered_outfit_candidates
+            candidates = ordered_outfit_candidates(db, select(Product).where(*conditions), query, fit)
+        else:
+            candidates = iter_size_candidates(db, query, fit, diagnostics=diagnostics)
         with closing(candidates) as candidates:
             for product in candidates:
                 check_ranking_budget(db)
                 if product.id in hidden: continue
-                if not product_ok(product, fit, session, rules=rules, taste_only=taste_only,
-                                  diagnostics=diagnostics):
+                if outfit_scenario and diagnostics is None and product_role(product) == 'outerwear':
                     continue
+                if replay is not None:
+                    # Same owner, inputs and read-only transaction. Stock can
+                    # expire between batches. Publication rechecks finalists.
+                    if not availability_snapshot(product).available:
+                        continue
+                elif not product_ok(product, fit, session, rules=rules, taste_only=taste_only,
+                                    diagnostics=diagnostics):
+                    continue
+                if capture is not None:
+                    capture_candidate_replay(db, capture, category, product)
                 if restrict_categories and not (features(product)['category'] & interests):
                     label = selected_label(fit, product, product_role(product)) if allow_shop else None
                     if not label or requested_size_for_product(fit, product)[0] != label:
@@ -276,13 +293,13 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
                     if (product_role(product) not in {'top', 'bottom', 'one_piece', 'shoes'}
                             or not scenario_product_ok(product, outfit_scenario)):
                         continue
-                # Capture the complete admitted traversal before identity
-                # deduplication, so later exclusions can expose an alias.
-                if capture is not None:
-                    capture_candidate_replay(db, capture, category, product)
                 # Rejected garments never reserve an identity. Avoid URL/image
                 # normalization until all admission gates have passed.
-                identity = product_identity_keys(product)
+                identity = cohort.identities.get(product.id) if cohort is not None else None
+                if identity is None:
+                    identity = product_identity_keys(product)
+                    if cohort is not None and not cohort.overflow:
+                        cohort.identities[product.id] = identity
                 if keys & identity:
                     if diagnostics is not None:
                         diagnostics.duplicate = True
@@ -292,13 +309,16 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
                     # Score before the category cutoff. A matching fabric/fit beyond
                     # the first 50 IDs must be able to enter the candidate pool.
                     if affordable is not None:
-                        evaluation = (replay.evaluations.get(product.id) if replay is not None else None)
+                        evaluation = (replay.evaluations.get((context, product.id)) if replay is not None else None)
                         if evaluation is None:
-                            evaluation = scorer.evaluate(product)
+                            if cohort is not None and not cohort.overflow:
+                                evaluation = scorer.evaluate(product, feature_cache=cohort.features)
+                            else:
+                                evaluation = scorer.evaluate(product)
                         if capture is not None and not capture[1].overflow:
-                            capture[1].evaluations[product.id] = evaluation
+                            capture[1].evaluations[context, product.id] = evaluation
                         if replay is not None:
-                            replay.evaluations[product.id] = evaluation
+                            replay.evaluations[context, product.id] = evaluation
                         affordable.add((product, evaluation), key=product.id,
                             score=evaluation.affinity, price=as_rubles(product.price))
                     else:

@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
-from collections import Counter
 
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -77,7 +76,9 @@ def _prepare(sessions, user_id):
             db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
             db.execute(text('SET TRANSACTION READ ONLY'))
         db.info.update(recommendation_read_only=True, recommendation_as_of=datetime.now(timezone.utc))
-        begin_ranking(db)
+        # The first visit ranks three looks across two contexts under one
+        # shared deadline. Single feed and outfit requests keep their own limit.
+        begin_ranking(db, seconds=25.0)
         user, session, profile, fit, taste = _inputs(db, user_id)
         signature = profile_input_signature(db, user_id)
         if session.completed_at:
@@ -85,8 +86,8 @@ def _prepare(sessions, user_id):
         specs = [('daily', 'На каждый день'), ('evening', 'На выход'),
             ('daily', 'Похоже на ваши лайки')]
         batches, staged, used, products, dependencies = [], [], set(), {}, set()
-        repeated = tuple(scenario for scenario, n in Counter(scenario for scenario, _ in specs).items() if n > 1)
-        with wow_candidate_replay_scope(db, user_id, signature, scenarios=repeated):
+        scenarios = {scenario for scenario, _ in specs}
+        with wow_candidate_replay_scope(db, user_id, signature, scenarios=scenarios):
             for scenario, title in specs:
                 check_ranking_budget(db)
                 batch = engine.prepare_outfit_batch(db, user, count=1, scenario=scenario, extra_existing=staged)

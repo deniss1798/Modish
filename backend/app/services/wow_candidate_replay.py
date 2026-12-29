@@ -24,6 +24,8 @@ class CandidateCohort:
     keys: frozenset
     rows: dict = field(default_factory=dict)
     evaluations: dict = field(default_factory=dict)
+    identities: dict = field(default_factory=dict)
+    features: dict = field(default_factory=dict)
     count: int = 0
     overflow: bool = False
 
@@ -34,6 +36,8 @@ class CandidateCohort:
             self.overflow = True
             self.rows.clear()
             self.evaluations.clear()
+            self.identities.clear()
+            self.features.clear()
             return
         self.rows.setdefault(category, []).append(product)
         self.count += 1
@@ -57,7 +61,8 @@ class WowCandidateReplay:
              restrict_categories, filters, source, required_roles, scorer):
         if (self.disabled or scenario not in self.scenarios
                 or restrict_categories or filters is not None or source is not None or required_roles
-                or not isinstance(context, ShoppingContext) or type(scorer) is not AffinityScorer):
+                or not isinstance(context, ShoppingContext) or type(scorer) is not AffinityScorer
+                or scorer.context != context):
             return None, None
         if (self.session() is not db or db.get_transaction() is not self.transaction
                 or not db.info.get('recommendation_read_only') or user.id != self.user_id
@@ -90,8 +95,10 @@ class WowCandidateReplay:
         try:
             score_inputs = (tuple(sorted(scorer.taste_features.items())),
                 tuple(sorted(scorer.seen_counts.items())), scorer.preferred_colors,
-                scorer.preferred_styles, scorer.requested_categories, scorer.context)
-            key = (scenario, context, score_inputs)
+                scorer.preferred_styles, scorer.requested_categories)
+            # Admission is common to the scenarios. Context filtering and
+            # context-specific evaluations happen after this snapshot.
+            key = score_inputs
             hash(key)
         except (TypeError, ValueError):
             return None, None

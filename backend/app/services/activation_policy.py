@@ -3,7 +3,6 @@ import re
 from ..money import as_rubles
 from ..catalog_normalize import normalize_category, normalize_colors_value
 from .catalog.catalog_quality import product_is_feed_eligible
-from .catalog.affiliate_link_service import _public_web_url
 from .catalog.rule_filters import product_passes_source_rules
 from .catalog.style_tagger import infer_style_tags
 from .garment_roles import product_role
@@ -54,5 +53,5 @@ def product_ok(product, fit, session, *, rules=None, taste_only=False, diagnosti
             diagnostics.size_rejected = True
         elif decision.eligible:
             diagnostics.size_passed = True
-    return (decision.eligible and bool(_public_web_url(product.image_url))
-            and (rules is None or product_passes_source_rules(product, rules)))
+    # evaluate_eligibility already validates the image via product_is_feed_eligible.
+    return decision.eligible and (rules is None or product_passes_source_rules(product, rules))

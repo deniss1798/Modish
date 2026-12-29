@@ -489,6 +489,34 @@ class ShoppingIntentTests(unittest.TestCase):
         self.assertEqual(parsed,[good.id])
         self.assertEqual([r['product']['id'] for r in result['products']],[good.id])
 
+    def test_measured_shoe_negative_probe_preserves_stats_and_does_not_load_wrong_variant(self):
+        from sqlalchemy import event
+        from app.services import intent_outfits
+        self.fit.body_measurements_json = {'foot_length_cm': 24.1}
+        for suffix, label in [('001', '36'), ('002', '37')]:
+            self.product(source='shoppinglive', brand="Donna D'Oro", category='обувь', title='Туфли',
+                external_id='194951' + suffix, size_original=label, available_sizes=[label],
+                feed_raw_json={'available': 'true', 'sizes': label, 'param_размер': label, 'param_остаток': '3'})
+        self.db.commit()
+        user_id = self.user.id
+        self.db.expunge_all()
+        user = self.db.get(User, user_id)
+        loaded = []
+        def on_load(row, context):
+            loaded.append(row.id)
+        event.listen(Product, 'load', on_load)
+        try:
+            stats = {}
+            rows = intents.item_results(self.db, user, parse_intent('Синие туфли'), stats=stats)
+            self.assertEqual(rows, [])
+            self.assertEqual((stats['size_checked'], stats.get('size_passed', 0)), (2, 0))
+            rows = intent_outfits.build_intent_outfits(self.db, user,
+                parse_intent('Образ в офис с обувью'), intent_id=str(uuid4()), version=1)
+            self.assertEqual(rows, [])
+            self.assertEqual(loaded, [])
+        finally:
+            event.remove(Product, 'load', on_load)
+
     def test_missing_required_shoe_role_never_scores_or_loads_clothing(self):
         from sqlalchemy import event
         from app.services import intent_outfits

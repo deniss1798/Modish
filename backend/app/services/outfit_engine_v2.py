@@ -27,7 +27,7 @@ from .feed_filters import product_passes_budget, product_passes_size
 from .recommendation_config import OUTFIT_ENGINE_VERSION, OUTFIT_SCORE_WEIGHTS
 from .recommendation_engine import build_feed_context, generate_feed, score_product
 from .product_identity import product_identity_keys
-from .outfit_quality import FORMAL_SCENARIOS, FORMAL_SHOE_TERMS, garment_text, scenario_product_ok, pair_compatible, outfit_compatible
+from .outfit_quality import FORMAL_SCENARIOS, FORMAL_SHOE_TERMS, garment_text, scenario_product_ok, pair_compatible
 from .garment_roles import product_role
 from .catalog_audience import adult_catalog_conditions
 from .recommendation_revision import owner_mutation, accept_personal_change
@@ -434,7 +434,7 @@ def _formality(product: Product) -> int:
   return 1
 
 
-def compatibility_score(items: list[SlotCandidate], *, scenario: str) -> tuple[float, dict[str, float]]:
+def compatibility_score(items: list[SlotCandidate], *, scenario: str, feature_cache=None) -> tuple[float, dict[str, float]]:
   # TODO: Replace these heuristics with a learned outfit-compatibility model once outfit feedback is dense enough.
   products = [item.product for item in items]
   color_sets = [_colors(product) for product in products if _colors(product)]
@@ -487,7 +487,12 @@ def compatibility_score(items: list[SlotCandidate], *, scenario: str) -> tuple[f
     "occasion_compatibility": _clamp01(occasion_score),
   }
   from .catalog.product_dna import reliable_taste_features
-  facts = [reliable_taste_features(p, dimensions=('pattern', 'fit', 'season', 'formality')) for p in products]
+  if feature_cache is None:
+    feature_cache = {}
+  for p in products:
+    if id(p) not in feature_cache:
+      feature_cache[id(p)] = reliable_taste_features(p, dimensions=('pattern', 'fit', 'season', 'formality'))
+  facts = [feature_cache[id(p)] for p in products]
   patterns = [f.get('pattern', set()) - {'solid'} for f in facts]
   patterned = [p for p in patterns if p]
   # Multiple conspicuous prints are a soft compatibility penalty. Unknown
@@ -552,6 +557,17 @@ def _build_combinations(
   clothing_base_only: bool = False,
 ) -> list[OutfitCandidate]:
   candidates: list[OutfitCandidate] = []
+  # A pair occurs in many triples. Cache only for this batch, while the
+  # slot candidates are fixed. No ORM object escapes the request.
+  pairs = {}
+  feature_cache = {}
+
+  def compatible(a, b):
+    key = (id(a), id(b))
+    if key not in pairs:
+      pairs[key] = pair_compatible(a, b)
+    return pairs[key]
+
   options = CLOTHING_BASE_SLOTS if clothing_base_only else SCENARIO_SLOT_OPTIONS[scenario]
   for required_slots in options:
     if any(not buckets.get(slot) for slot in required_slots):
@@ -561,7 +577,8 @@ def _build_combinations(
       if db is not None:
         check_ranking_budget(db)
       slot_items = [item for item in combo if item is not None]
-      if not outfit_compatible([item.product for item in slot_items]):
+      if not all(compatible(a.product, b.product)
+                 for i, a in enumerate(slot_items) for b in slot_items[i+1:]):
         continue
       colors = set().union(*(_colors(item.product) for item in slot_items))
       # A restrained base plus one accent is predictable for a first outfit.
@@ -582,7 +599,7 @@ def _build_combinations(
       total = sum((as_rubles(item.product.price) for item in slot_items), as_rubles(0))
       if not _outfit_budget_ok(total, len(slot_items), fit):
         continue
-      compat, compat_parts = compatibility_score(slot_items, scenario=scenario)
+      compat, compat_parts = compatibility_score(slot_items, scenario=scenario, feature_cache=feature_cache)
       personal = _personal_score(slot_items)
       novelty = _novelty_score(slot_items)
       final = _clamp01(

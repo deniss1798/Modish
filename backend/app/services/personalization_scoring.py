@@ -180,12 +180,17 @@ class AffinityScorer:
     def cached_products(self) -> int:
         return len(self._cache)
 
-    def evaluate(self, product: Product) -> AffinityEvaluation:
+    def evaluate(self, product: Product, *, feature_cache=None) -> AffinityEvaluation:
         cached = self._cache.get(product)
         if cached is not None:
             self._cache.move_to_end(product)
             return cached
-        dna = reliable_taste_features(product, dimensions=self._dna_dimensions) if self._dna_dimensions else {}
+        key = (product.id, self._dna_dimensions)
+        dna = feature_cache.get(key) if feature_cache is not None else None
+        if dna is None:
+            dna = reliable_taste_features(product, dimensions=self._dna_dimensions) if self._dna_dimensions else {}
+            if feature_cache is not None:
+                feature_cache[key] = dna
         product_features = product_taste_features(product, dna_features=dna)
         twin, reasons, _ = compute_taste_score(product, taste=self.taste,
             taste_features=self.taste_features, product_features=product_features,

@@ -12,6 +12,7 @@ from ..schemas.api_product import personal_product_to_api
 from .catalog.stock_freshness import available_product_conditions
 from .catalog.size_resolver import may_match_flat_size
 from .fit_size_profile import requested_size_for_product
+from .measurement_sizes import measurement_label
 from .garment_roles import product_role
 from .intent_eligibility import intent_facts, intent_product_problem, intent_commerce_problem, constraint_problem
 from .mie_scoring import load_user_taste_feature_map
@@ -149,7 +150,7 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
     conditions = [*base, *available_product_conditions(), Product.price > 0, Product.price <= maximum]
     if excluded_ids:
         conditions.append(Product.id.not_in(list(excluded_ids)))
-    # Only reject unequivocal clothing size mismatches in the thin pass.
+    # Reject clear mismatches, including shoes with a measurement-based label.
     # A possible size is still checked against full merchant/stock evidence.
     loaded = {item.id: item for item in db.identity_map.values() if isinstance(item, Product)}
     role_ids = {}
@@ -161,7 +162,7 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
         evidence = loaded.get(row.id, row)
         if slot not in {'top', 'bottom', 'one_piece', 'shoes'} or slot in locked:
             continue
-        if slot != 'shoes':
+        if slot != 'shoes' or measurement_label(fit, evidence, slot) is not None:
             try:
                 size, system = requested_size_for_product(fit, evidence)
                 if not may_match_flat_size(evidence, size, requested_system=system):
@@ -208,7 +209,10 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
                         stats['size_passed'] = stats.get('size_passed', 0)+1
                 if problem:
                     continue
-                facts = intent_facts(product)
+                # Unconstrained outfits need attributes only for the finalists.
+                # Occasion, category and price gates still run for every item.
+                facts = (intent_facts(product) if spec.colors or spec.excluded_colors
+                         or spec.required_features or spec.excluded_features else {})
                 if constraint_problem(product, spec, facts):
                     continue
                 stats['eligible_count'] = stats.get('eligible_count', 0)+1

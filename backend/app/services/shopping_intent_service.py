@@ -8,6 +8,7 @@ from ..models import ShoppingIntent, Product, User, FitProfile, Outfit
 from ..schemas.shopping_intent import IntentSpec
 from ..schemas.api_product import personal_product_to_api
 from .catalog.stock_freshness import available_product_conditions
+from .catalog.candidate_scan import iter_size_candidates
 from .intent_eligibility import intent_facts, intent_product_problem, intent_commerce_problem, constraint_problem
 from .mie_scoring import load_user_taste_feature_map
 from .personalization_scoring import AffinityScorer, load_ranking_seen_counts
@@ -170,7 +171,17 @@ def item_results(db, user, spec, *, excluded_ids=(), stats=None):
     # A stable first eligible ID represents overlapping offer identities.
     # Admission precedes identity/scoring; this is not a best-score alias search.
     # No arbitrary updated-at cutoff is applied to the candidate catalogue.
-    for product in db.scalars(query.order_by(Product.id).execution_options(yield_per=200)):
+    ordered = query.order_by(Product.id)
+    if getattr(fit, 'body_measurements_json', None):
+        def rejected():
+            # These offers were checked on the size projection. Count each
+            # once so an empty result can still explain a sizing mismatch.
+            stats['candidate_count_after_stock_budget'] = stats.get('candidate_count_after_stock_budget', 0) + 1
+            stats['size_checked'] = stats.get('size_checked', 0) + 1
+        candidates = iter_size_candidates(db, ordered, fit, on_size_rejected=rejected)
+    else:
+        candidates = db.scalars(ordered.execution_options(yield_per=200))
+    for product in candidates:
         check_ranking_budget(db)
         problem = intent_commerce_problem(product, fit, spec)
         stats['candidate_count_after_stock_budget'] = stats.get('candidate_count_after_stock_budget', 0)+1
