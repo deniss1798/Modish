@@ -85,6 +85,33 @@ def record_product_event(db: Session, user: User, payload: EventRequest, *, comm
     'outfits_generated': generated}
 
 
+def _attribute_feed(db, owner, product_id, meta, at):
+  """A token is only a pointer. Source and rank are authoritative server facts."""
+  from ..models import ProductImpression
+  token = meta.pop('impression_id', None)
+  for key in ('rank', 'rank_position', 'candidate_source', 'candidate_sources', 'experiment',
+              'selection_source', 'attributed', '_twin_signals', '_rarity'):
+    if key.startswith('_') or key == 'attributed' or meta.get('surface') == 'feed':
+      meta.pop(key, None)
+  meta.pop('_twin_signals_v1', None)
+  if meta.get('surface') != 'feed':
+    return
+  meta.update(recommendation_algorithm_metadata(scenario=str(meta.get('scenario') or 'daily')))
+  if not product_id or not isinstance(token, str) or len(token) != 36:
+    return
+  delivery = db.scalar(select(ProductImpression).where(
+      ProductImpression.id == token, ProductImpression.user_id == owner,
+      ProductImpression.product_id == product_id, ProductImpression.created_at <= at))
+  if delivery is None:
+    return
+  facts = delivery.ranking_meta_json or {}
+  meta.update(impression_id=token, rank_position=delivery.rank_position, attributed=True)
+  for name in ('algorithm_version', 'ranking_algorithm', 'candidate_sources', 'scenario',
+               'final_score_weights', 'experiment', 'selection_source'):
+    if name in facts:
+      meta[name] = facts[name]
+
+
 def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occurred_at=None, taste_only=False) -> dict[str, Any]:
   """Commit-free application; caller holds and refreshes the owner first."""
   from ..models import Product
@@ -113,6 +140,7 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
       meta.setdefault(key, value)
   except ValueError as exc:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
+  _attribute_feed(db, user.id, payload.product_id, meta, occurred_at or datetime.now(timezone.utc))
   from .learning_metrics import learning_arm
   meta.pop('learning_arm', None)
   if meta.get('surface') == 'feed':
@@ -231,7 +259,7 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
     outfit_id=event_outfit_id,
     event_type=canonical_event_type,
     event_weight=weight,
-    meta_json=meta,
+    meta_json=dict(meta),
     created_at=occurred_at or datetime.now(timezone.utc),
   )
   db.add(ev)
@@ -251,7 +279,11 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
     p = db.execute(select(Product).where(Product.id == payload.product_id)).scalar_one_or_none()
     if p and not (canonical_event_type == 'view' and meta.get('surface') == 'shopping_intent'):
       facts = legacy_product_facts(p)
-      view_signals = [] if canonical_event_type == 'view' and meta.get('surface') == 'feed' else None
+      from .mie_policy import STRONG, prior_weight
+      from .recommendation_config import feed_experiments
+      signals = []
+      if canonical_event_type in STRONG and 'inverse_popularity' in feed_experiments():
+        meta['_rarity'] = prior_weight(db, p.id, now)
       changes = reduce_legacy_taste(tp, facts,
         event_type=canonical_event_type, meta=meta, weight=weight)
       for field, value in changes.items():
@@ -263,10 +295,13 @@ def _apply_product_event(db: Session, user: User, payload: EventRequest, *, occu
         product=p,
         event_type=canonical_event_type,
         meta=meta,
-        occurred_at=now, undo_checkpoint=undo_checkpoint, view_signals=view_signals,
+        occurred_at=now, undo_checkpoint=undo_checkpoint, view_signals=signals,
       )
-      if view_signals is not None:
-        ev.meta_json = {**meta, '_view_signals': {'facts': asdict(facts), 'features': view_signals}}
+      if canonical_event_type == 'view' and meta.get('surface') == 'feed':
+        meta['_view_signals'] = {'facts': asdict(facts), 'features': signals}
+      if signals:
+        meta['_twin_signals_v1'] = signals
+      ev.meta_json = dict(meta)
 
   from .activation_service import record_exposure_event
   if meta.get("surface") != "style_swipe" and payload.product_id:

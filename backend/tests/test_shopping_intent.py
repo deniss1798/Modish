@@ -615,7 +615,7 @@ class ShoppingIntentTests(unittest.TestCase):
             result = execute(query, *args, **kwargs)
             # Simulate a concurrent importer repairing a mislabelled garment.
             if set(query.selected_columns.keys()) == {
-                    'id', 'title', 'category', 'category_name', 'subcategory', 'available_sizes'}:
+                    'id', 'title', 'category', 'category_name', 'subcategory', 'source', 'brand', 'external_id', 'available_sizes'}:
                 indexed = list(result)
                 top.title = 'Куртка'
                 return indexed
@@ -623,6 +623,7 @@ class ShoppingIntentTests(unittest.TestCase):
         with patch.object(self.db, 'execute', side_effect=change_after_index):
             result = intent_outfits.build_intent_outfits(self.db, self.user,
                 parse_intent('Образ до 20000'), intent_id=str(uuid4()), version=1)
+        self.assertEqual(top.title, 'Куртка')  # The simulated concurrent update actually ran.
         self.assertEqual(result, [])
 
     def test_rejected_shoe_is_not_a_replacement_and_preserves_current_outfit(self):

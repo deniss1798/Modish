@@ -7,17 +7,14 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/modish_widgets.dart';
 import '../../core/widgets/product_image.dart';
-import '../../core/widgets/related_product_tile.dart';
 import '../catalog/filters_screen.dart';
 import '../catalog/search_screen.dart';
 import '../catalog/discovery_screen.dart';
-import '../shopping/shopping_task_screen.dart';
 import '../products/models.dart' as prod;
 import '../products/product_detail_screen.dart';
 
 class FeedScreen extends StatefulWidget {
-  const FeedScreen({super.key, required this.controller, this.onBackToHome});
-  final VoidCallback? onBackToHome;
+  const FeedScreen({super.key, required this.controller});
   final AppController controller;
 
   @override
@@ -25,8 +22,6 @@ class FeedScreen extends StatefulWidget {
 }
 
 class _FeedScreenState extends State<FeedScreen> {
-  String? _lastRelatedProductId;
-
   @override
   void initState() {
     super.initState();
@@ -70,36 +65,17 @@ class _FeedScreenState extends State<FeedScreen> {
           // The controller deduplicates in-flight and successful views. A
           // failed request stays retryable when this card becomes visible again.
           unawaited(controller.recordProductViewIfNeeded(id));
-          if (_lastRelatedProductId != id) {
-            _lastRelatedProductId = id;
-            unawaited(controller.loadRelatedProducts(id));
-          }
         }
       });
     }
-    if (id == null) {
-      _lastRelatedProductId = null;
-    }
-    final related = id == null
-        ? <prod.FeedCard>[]
-        : controller.relatedProducts(id);
     final viewport = MediaQuery.sizeOf(context);
-    final compact = viewport.height < 700 && viewport.width < 600;
-    final relatedMinHeight =
-        700 + (MediaQuery.textScalerOf(context).scale(100) - 100);
-
+    final compact = viewport.height < 700 && viewport.shortestSide < 600;
     return Column(
       children: [
         Padding(
           padding: EdgeInsets.fromLTRB(20, compact ? 8 : 16, 12, 8),
           child: Row(
             children: [
-              if (widget.onBackToHome != null)
-                IconButton(
-                  onPressed: widget.onBackToHome,
-                  tooltip: 'К подборке',
-                  icon: const Icon(Icons.arrow_back),
-                ),
               if (controller.canUndoFeed)
                 Expanded(
                   child: Align(
@@ -113,26 +89,17 @@ class _FeedScreenState extends State<FeedScreen> {
                     ),
                   ),
                 )
-              else if (widget.onBackToHome == null)
-                const Expanded(child: EditorialHeading('Лента'))
               else
-                const Spacer(),
+                const Expanded(child: EditorialHeading('Лента')),
               IconButton(
-                key:
-                    controller.supportsShoppingIntent &&
-                        (compact || card != null)
-                    ? const ValueKey('open-shopping-intent')
-                    : null,
                 tooltip: 'Поиск',
                 icon: const Icon(Icons.search, size: 22),
-                onPressed: () => controller.supportsShoppingIntent
-                    ? ShoppingTaskScreen.start(context, controller)
-                    : Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => SearchScreen(controller: controller),
-                        ),
-                      ),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => SearchScreen(controller: controller),
+                  ),
+                ),
               ),
               IconButton(
                 tooltip: 'Фильтры',
@@ -151,30 +118,6 @@ class _FeedScreenState extends State<FeedScreen> {
             ],
           ),
         ),
-        if (controller.supportsShoppingIntent && !compact && card == null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-            child: InkWell(
-              key: const ValueKey('open-shopping-intent'),
-              borderRadius: BorderRadius.circular(20),
-              onTap: () => ShoppingTaskScreen.start(context, controller),
-              child: const SoftCard(
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.auto_awesome_outlined,
-                      color: AppColors.accent,
-                      size: 20,
-                    ),
-                    SizedBox(width: 12),
-                    Expanded(child: Text('Что вы ищете?')),
-                    Icon(Icons.arrow_forward, size: 18),
-                  ],
-                ),
-              ),
-            ),
-          ),
         Expanded(
           child: RefreshIndicator(
             color: AppColors.accent,
@@ -225,40 +168,6 @@ class _FeedScreenState extends State<FeedScreen> {
             ),
           ),
         ),
-        if (card != null &&
-            related.isNotEmpty &&
-            viewport.height >= relatedMinHeight) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'С чем носить',
-                style: AppTextStyles.screenTitle.copyWith(fontSize: 20),
-              ),
-            ),
-          ),
-          SizedBox(
-            height: RelatedProductTile.heightFor(context),
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              scrollDirection: Axis.horizontal,
-              itemCount: related.length,
-              separatorBuilder: (context, index) => const SizedBox(width: 10),
-              itemBuilder: (context, i) {
-                final r = related[i].product;
-                return RelatedProductTile(
-                  key: ValueKey('related-product-${r.id}'),
-                  title: r.title,
-                  imageUrl: r.imageUrl,
-                  price: r.price,
-                  currency: r.currency,
-                  onTap: () => _openProduct(context, related[i], controller),
-                );
-              },
-            ),
-          ),
-        ],
         if (card != null)
           FeedActionBar(
             compact: compact,
@@ -527,79 +436,59 @@ class _SwipeStamp extends StatelessWidget {
 }
 
 class _FeedImageCarousel extends StatefulWidget {
-  const _FeedImageCarousel({required this.urls, required this.borderRadius});
+  const _FeedImageCarousel({required this.urls});
   final List<String> urls;
-  final BorderRadius borderRadius;
 
   @override
   State<_FeedImageCarousel> createState() => _FeedImageCarouselState();
 }
 
 class _FeedImageCarouselState extends State<_FeedImageCarousel> {
-  late final PageController _pageController;
   int _page = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _pageController = PageController();
-  }
-
-  @override
-  void dispose() {
-    _pageController.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     final urls = widget.urls;
-    if (urls.isEmpty) {
-      return ProductFillImage(imageUrl: '', borderRadius: widget.borderRadius);
-    }
-    if (urls.length == 1) {
-      return ProductFillImage(
-        imageUrl: urls.first,
-        ambientBackdrop: true,
-        borderRadius: widget.borderRadius,
-      );
-    }
-    return Column(
+    final index = _page < urls.length ? _page : 0;
+    final photo = ProductFillImage(
+      imageUrl: urls.isEmpty ? '' : urls[index],
+      fallbackImageUrls: urls,
+      ambientBackdrop: true,
+    );
+    if (urls.length < 2) return photo;
+
+    // Horizontal drags anywhere on the photo belong to the swipe card.
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Expanded(
-          child: ClipRRect(
-            borderRadius: widget.borderRadius,
-            child: PageView.builder(
-              controller: _pageController,
-              itemCount: urls.length,
-              onPageChanged: (i) => setState(() => _page = i),
-              itemBuilder: (context, i) {
-                return ProductFillImage(
-                  imageUrl: urls[i],
-                  ambientBackdrop: true,
-                  fallbackImageUrls: urls,
-                  borderRadius: BorderRadius.zero,
-                );
-              },
+        photo,
+        Positioned(
+          left: 10,
+          bottom: 4,
+          child: Tooltip(
+            message: 'Следующее фото',
+            child: TextButton(
+              onPressed: () =>
+                  setState(() => _page = (index + 1) % urls.length),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.accentSoft,
+                backgroundColor: AppColors.bg.withValues(alpha: 0.82),
+                padding: const EdgeInsets.only(left: 12, right: 6),
+                minimumSize: const Size(64, 32),
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('${index + 1} / ${urls.length}'),
+                  const Icon(Icons.chevron_right_rounded, size: 18),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 6),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: List.generate(urls.length, (i) {
-            final on = i == _page;
-            return AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              margin: const EdgeInsets.symmetric(horizontal: 2),
-              width: on ? 14 : 5,
-              height: 5,
-              decoration: BoxDecoration(
-                color: on ? AppColors.ink : AppColors.line,
-                borderRadius: BorderRadius.circular(3),
-              ),
-            );
-          }),
         ),
       ],
     );
@@ -628,7 +517,9 @@ class _ProductCardView extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, bounds) {
           final compact = bounds.maxHeight < 350;
-          return Column(
+          final sideBySide = bounds.maxHeight < 240;
+          return Flex(
+            direction: sideBySide ? Axis.horizontal : Axis.vertical,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
@@ -638,10 +529,7 @@ class _ProductCardView extends StatelessWidget {
                       child: ColoredBox(
                         key: const ValueKey('feed-product-photo'),
                         color: const Color(0xFFEDEAE4),
-                        child: _FeedImageCarousel(
-                          urls: p.galleryUrls,
-                          borderRadius: BorderRadius.zero,
-                        ),
+                        child: _FeedImageCarousel(urls: p.galleryUrls),
                       ),
                     ),
                     if ((p.discountPercent ?? 0) > 0)
@@ -670,159 +558,165 @@ class _ProductCardView extends StatelessWidget {
                   ],
                 ),
               ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(16, compact ? 8 : 13, 16, 9),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            p.brand.toUpperCase(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppColors.accentSoft,
-                              fontSize: 10,
-                              letterSpacing: 1.8,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (p.shopLabel.toLowerCase() !=
-                            p.brand.toLowerCase()) ...[
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              p.shopLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTextStyles.caption,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      p.title.isEmpty ? 'Товар' : p.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTextStyles.screenTitle.copyWith(
-                        fontSize: compact ? 17 : 20,
-                        height: 1.15,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Flexible(
-                          flex: 3,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              formatProductPrice(p.price, p.currency),
-                              style: AppTextStyles.price.copyWith(
-                                fontSize: 18,
-                                color: AppColors.accentSoft,
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (p.oldPrice != null && p.oldPrice! > p.price) ...[
-                          const SizedBox(width: 10),
-                          Flexible(
-                            flex: 2,
-                            child: Text(
-                              formatProductPrice(p.oldPrice!, p.currency),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.muted,
-                                decoration: TextDecoration.lineThrough,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const Spacer(),
-                        if (p.availableSizes.isNotEmpty && !compact)
-                          Flexible(
-                            child: Text(
-                              p.availableSizes.take(3).join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTextStyles.caption,
-                            ),
-                          ),
-                      ],
-                    ),
-                    if (card.reasons.isNotEmpty) ...[
-                      const SizedBox(height: 5),
-                      InkWell(
-                        onTap: () => showModalBottomSheet<void>(
-                          context: context,
-                          showDragHandle: true,
-                          builder: (context) => SafeArea(
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Почему это вам',
-                                    style: AppTextStyles.sectionTitle,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  for (final reason in card.reasons.take(2))
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        bottom: 12,
-                                      ),
-                                      child: Text(
-                                        reason,
-                                        style: AppTextStyles.body,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.auto_awesome_outlined,
-                                size: 13,
-                                color: AppColors.accent,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'Почему это вам',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTextStyles.caption.copyWith(
-                                    color: AppColors.accentSoft,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              if (sideBySide)
+                Expanded(
+                  child: SingleChildScrollView(child: _info(context, compact)),
+                )
+              else
+                _info(context, compact),
             ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _info(BuildContext context, bool compact) {
+    final p = card.product;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, compact ? 8 : 13, 16, 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  p.brand.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.accentSoft,
+                    fontSize: 10,
+                    letterSpacing: 1.8,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (p.shopLabel.toLowerCase() != p.brand.toLowerCase()) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    p.shopLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.caption,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            p.title.isEmpty ? 'Товар' : p.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: AppTextStyles.screenTitle.copyWith(
+              fontSize: compact ? 17 : 20,
+              height: 1.15,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Flexible(
+                flex: 3,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    formatProductPrice(p.price, p.currency),
+                    style: AppTextStyles.price.copyWith(
+                      fontSize: 18,
+                      color: AppColors.accentSoft,
+                    ),
+                  ),
+                ),
+              ),
+              if (p.oldPrice != null && p.oldPrice! > p.price) ...[
+                const SizedBox(width: 10),
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    formatProductPrice(p.oldPrice!, p.currency),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.muted,
+                      decoration: TextDecoration.lineThrough,
+                    ),
+                  ),
+                ),
+              ],
+              const Spacer(),
+              if (p.availableSizes.isNotEmpty && !compact)
+                Flexible(
+                  child: Text(
+                    p.estimatedSize.isEmpty
+                        ? p.availableSizes.take(3).join(' · ')
+                        : '≈ ${p.estimatedSize}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.caption,
+                  ),
+                ),
+            ],
+          ),
+          if (card.reasons.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            InkWell(
+              onTap: () => showModalBottomSheet<void>(
+                context: context,
+                showDragHandle: true,
+                builder: (context) => SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Почему это вам',
+                          style: AppTextStyles.sectionTitle,
+                        ),
+                        const SizedBox(height: 16),
+                        for (final reason in card.reasons.take(2))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(reason, style: AppTextStyles.body),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 13,
+                      color: AppColors.accent,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Почему это вам',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.caption.copyWith(
+                          color: AppColors.accentSoft,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -836,7 +730,17 @@ void _openProduct(
   controller.sendProductEvent(context, card.product.id, 'open_product');
   Navigator.of(context).push(
     MaterialPageRoute(
-      builder: (_) => ProductDetailScreen(controller: controller, card: card),
+      builder: (_) => ProductDetailScreen(
+        controller: controller,
+        card: card,
+        eventMeta: {
+          if (card.impressionId != null) ...{
+            'surface': 'feed',
+            'scenario': controller.feedScenario,
+            'impression_id': card.impressionId,
+          },
+        },
+      ),
     ),
   );
 }

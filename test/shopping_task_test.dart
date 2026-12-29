@@ -6,11 +6,13 @@ import 'package:modish/app.dart';
 import 'package:modish/features/shopping/shopping_task_controller.dart';
 import 'package:modish/features/shopping/shopping_task_screen.dart';
 import 'package:modish/features/recommendations/feed_screen.dart';
-import 'package:modish/features/recommendations/stylist_home.dart';
+import 'package:modish/core/widgets/modish_widgets.dart';
+import 'package:modish/features/outfits/outfits_screen.dart';
+import 'package:modish/features/products/models.dart' show FeedCard;
 import 'package:modish/features/profile/profile_preferences_screen.dart';
 import 'package:modish/features/catalog/discovery_screen.dart';
 import 'package:modish/core/theme/app_theme.dart';
-import 'app_regressions_test.dart' show FakeApi;
+import 'app_regressions_test.dart' show FakeApi, product;
 
 Map<String, dynamic> response({int version = 1, int maximum = 7000}) => {
   'id': 'task-id',
@@ -313,7 +315,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.dark,
-          home: Scaffold(body: StylistHome(controller: controller)),
+          home: Scaffold(body: OutfitsScreen(controller: controller)),
         ),
       );
       final choose = find.text('Подобрать обувь до 4000 ₽');
@@ -322,8 +324,8 @@ void main() {
         120,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(find.text('ОСНОВА ОБРАЗА'), findsOneWidget);
-      expect(find.text('Одежда без доставки'), findsOneWidget);
+      expect(find.text('2 вещи · 11000 ₽'), findsOneWidget);
+      expect(find.textContaining('В цене только одежда'), findsOneWidget);
       expect(find.byTooltip('Открыть образ'), findsNothing);
       await tester.pumpAndSettle();
       await tester.tap(choose);
@@ -339,45 +341,60 @@ void main() {
       controller.dispose();
     });
 
-    testWidgets('Stylist home and swipe navigation at $size', (tester) async {
-      tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final api = ExtendedStylistApi();
-      final controller = stylist(api);
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.dark,
-          home: Scaffold(body: StylistHome(controller: controller)),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Для вас'), findsOneWidget);
-      expect(find.byType(FeedScreen), findsNothing);
-      expect(api.recordedEvents, isEmpty);
-      final swipe = find.text('Перейти к свайпам');
-      await tester.scrollUntilVisible(
-        swipe,
-        140,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(swipe);
-      await tester.pumpAndSettle();
-      expect(find.byType(FeedScreen), findsOneWidget);
-      await tester.tap(find.byTooltip('К подборке'));
-      await tester.pumpAndSettle();
-      // The list retains the previously viewed position on return.
-      await tester.scrollUntilVisible(
-        find.text('Для вас'),
-        -150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Для вас'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      controller.dispose();
-    });
+    testWidgets(
+      'Feed opens immediately and retains the card across tabs at $size',
+      (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final api = ExtendedStylistApi();
+        final controller = stylist(api)
+          ..productFeed = [
+            FeedCard.fromApi({'product': product('first')}),
+          ];
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark,
+            home: HomeScreen(controller: controller),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Finder tab(String label) => find.descendant(
+          of: find.byType(ModishBottomNav),
+          matching: find.text(label),
+        );
+        expect(find.byType(FeedScreen), findsOneWidget);
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey('feed-product-photo')))
+              .height,
+          greaterThan(70),
+        );
+        expect(find.byTooltip('Сохранить').hitTestable(), findsOneWidget);
+        expect(find.byTooltip('Фильтры').hitTestable(), findsOneWidget);
+        expect(find.byTooltip('Поиск').hitTestable(), findsOneWidget);
+        expect(find.byType(OutfitCard), findsNothing);
+        expect(find.text('Подобрать со стилистом'), findsNothing);
+        expect(find.text('Перейти к свайпам'), findsNothing);
+        expect(api.recordedEvents, ['view']);
+        await tester.tap(tab('Образы'));
+        await tester.pumpAndSettle();
+        expect(find.byType(OutfitCard), findsOneWidget);
+        expect(
+          find.text('Подобрать со стилистом').hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.byType(FeedScreen), findsNothing);
+        await tester.tap(tab('Лента'));
+        await tester.pumpAndSettle();
+        expect(controller.currentProduct?.product.id, 'first');
+        expect(find.byTooltip('Сохранить').hitTestable(), findsOneWidget);
+        expect(api.recordedEvents, ['view']);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+      },
+    );
   }
   testWidgets(
     'History opens active tasks and editor rejects conflicting brands',
@@ -855,19 +872,19 @@ void main() {
   );
 
   testWidgets(
-    'Home advertises shopping requests only when server supports them',
+    'Outfits advertises stylist requests only when the server supports them',
     (tester) async {
       final controller = AppController(apiClient: TaskApi());
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: FeedScreen(controller: controller)),
+          home: Scaffold(body: OutfitsScreen(controller: controller)),
         ),
       );
       expect(find.byKey(const ValueKey('open-shopping-intent')), findsNothing);
       controller.activationStatus = {
         'recommendation_features': ['shopping_intent_v1'],
       };
-      controller.setTab(0);
+      controller.setTab(1);
       await tester.pump();
       expect(
         find.byKey(const ValueKey('open-shopping-intent')),

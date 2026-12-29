@@ -50,6 +50,7 @@ class DiscoveryRequest {
 }
 
 class DiscoveryApi extends FakeApi {
+  String? lastSize;
   bool deferred = false;
   Map<String, dynamic> response = discoveryPage(['p1']);
   final requests = <DiscoveryRequest>[];
@@ -75,10 +76,12 @@ class DiscoveryApi extends FakeApi {
     String? category,
     String? query,
     String? source,
+    String? merchantSize,
     int? minPrice,
     int? maxPrice,
     String? cursor,
   }) {
+    lastSize = merchantSize;
     final request = DiscoveryRequest(category, query, cursor);
     requests.add(request);
     if (!deferred) request.result.complete(response);
@@ -145,6 +148,37 @@ Future<void> acceptCatalogue(WidgetTester tester, DiscoveryApi api) async {
 }
 
 void main() {
+  testWidgets('Merchant labels require API support and reset pagination', (
+    tester,
+  ) async {
+    final api = DiscoveryApi()
+      ..response = {
+        ...discoveryPage(['p1']),
+        'merchant_size': '',
+      };
+    final controller = discoveryController(api);
+    addTearDown(controller.dispose);
+    await showCatalogue(tester, controller);
+    await acceptCatalogue(tester, api);
+    await tester.pumpAndSettle();
+    await tapVisible(tester, find.byKey(const ValueKey('catalogue-filters')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('merchant-size')), '38,5');
+    api.response = {...discoveryPage([]), 'merchant_size': '38.5'};
+    await tester.tap(find.text('Применить'));
+    await tester.pumpAndSettle();
+    expect(api.lastSize, '38.5');
+    expect(api.requests.last.cursor, isNull);
+    await tapVisible(tester, find.byKey(const ValueKey('catalogue-filters')));
+    await tester.pumpAndSettle();
+    api.response = {
+      ...discoveryPage(['p1']),
+      'merchant_size': '',
+    };
+    await tester.tap(find.text('Сбросить'));
+    await tester.pumpAndSettle();
+    expect(api.lastSize, isNull);
+  });
   testWidgets(
     'Shoe variants are display labels only in the unverified catalogue',
     (tester) async {

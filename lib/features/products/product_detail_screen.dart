@@ -61,10 +61,12 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
     if (!_catalogueDiscovery) {
       widget.controller.loadRelatedProducts(_card.product.id);
     }
-    _selectedSize =
-        !_catalogueDiscovery && _card.product.availableSizes.isNotEmpty
-        ? _card.product.availableSizes.first
-        : null;
+    final p = _card.product;
+    if (!_catalogueDiscovery && p.availableSizes.isNotEmpty) {
+      _selectedSize = p.availableSizes.contains(p.estimatedSize)
+          ? p.estimatedSize
+          : p.availableSizes.first;
+    }
     _selectedColor = _card.product.colors.isNotEmpty
         ? _card.product.colors.first
         : null;
@@ -133,7 +135,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
           session != widget.controller.navigationSessionEpoch) {
         return;
       }
-      final latestProduct = prod.Product.fromApi(m);
+      var latestProduct = prod.Product.fromApi(m);
       if (_catalogueDiscovery &&
           (latestProduct.id != _card.product.id ||
               !latestProduct.catalogueDiscovery ||
@@ -149,7 +151,21 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
             _card.product.recommendationFacts,
             latestProduct.recommendationFacts,
           );
+      final estimate = _card.product.estimatedSize;
+      if (keepExplanations &&
+          estimate.isNotEmpty &&
+          latestProduct.availableSizes.contains(estimate)) {
+        latestProduct = prod.Product.fromApi({
+          ...m,
+          'estimated_size': estimate,
+          'size_notice': _card.product.sizeNotice,
+        });
+      }
       setState(() {
+        if (!latestProduct.availableSizes.contains(_selectedSize) ||
+            (!keepExplanations && _selectedSize == estimate)) {
+          _selectedSize = null;
+        }
         _card = prod.FeedCard(
           product: latestProduct,
           reason: keepExplanations ? _card.reason : '',
@@ -299,6 +315,10 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                           ),
                         ),
                         const SizedBox(height: 10),
+                        if (p.sizeNotice.isNotEmpty) ...[
+                          Text(p.sizeNotice, style: AppTextStyles.bodyMuted),
+                          const SizedBox(height: 8),
+                        ],
                         if (sizes.isEmpty)
                           Text(
                             'Размеры уточняйте на сайте магазина',

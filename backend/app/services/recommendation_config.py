@@ -236,3 +236,14 @@ def recommendation_algorithm_metadata(
   if scenario:
     meta["scenario"] = (scenario or "daily").strip().lower() or "daily"
   return meta
+
+
+# Separate from the existing recent-category arm. Only implemented feed
+# policies can be selected. No setting changes MFI or the offline label set.
+MIE_EXPERIMENTS = frozenset({'inverse_popularity', 'adaptive_ranking', 'adaptive_exploration', 'cold_start'})
+
+
+def feed_experiments() -> frozenset[str]:
+  from os import getenv
+  requested = {name.strip() for name in getenv('MODISH_MIE_EXPERIMENTS', '').split(',')}
+  return MIE_EXPERIMENTS.intersection(requested)

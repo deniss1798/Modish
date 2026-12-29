@@ -52,6 +52,36 @@ class ActivationTests(unittest.TestCase):
             a.swipe_feedback(self.db, self.user, self.session, row['id'], 'like')
         return deck
 
+    def test_extended_base_sizes_keep_half_steps(self):
+        for clothing, shoe in [('62', '38,5'), ('38', '47')]:
+            session = a.configure(self.db, self.user, gender_target='womenswear',
+                age_group='25-34', height=170, clothing_size=clothing, shoe_size=shoe,
+                styles=['casual','minimalism'], price_segment='mass',
+                clothing_size_system='RU', shoe_size_system='EU')
+            self.assertEqual(session.shoe_size, shoe.replace(',', '.'))
+            saved = self.fit.size_profile_json['sizes']
+            self.assertEqual(saved['shoes']['value'], session.shoe_size)
+            self.assertEqual(saved['top']['value'], clothing)
+            self.assertEqual(saved['top']['system'], 'RU')
+
+    def test_shop_choices_change_first_deck_and_survive_status_reload(self):
+        from app.api.onboarding import activation_preferences, ActivationPreferencesRequest, get_onboarding_status
+        from app.api.deps import create_access_token
+        from fastapi.security import HTTPAuthorizationCredentials
+        auth = HTTPAuthorizationCredentials(scheme='Bearer', credentials=create_access_token(self.user.id))
+        shirt = self.product(source='serginnetti', size_original='48', available_sizes=['48'],
+            feed_raw_json={'available':'true','sizes':'48','param_размер':'48'})
+        self.assertEqual(a.swipe_deck(self.db,self.user,self.session)['products'], [])
+        def save(labels):
+            prefs = ActivationPreferencesRequest(gender_target='womenswear',age_group='25-34',height=170,
+                clothing_size='M',shoe_size='38',styles=['casual','minimalism'],price_segment='mass',
+                clothing_size_system='LETTER',shoe_size_system='EU',shop_sizes=labels)
+            activation_preferences(prefs,self.db,auth)
+            self.assertEqual(get_onboarding_status(self.db, auth)['shop_sizes'],labels)
+            return a.swipe_deck(self.db,self.user,self.session)['products']
+        self.assertEqual([p['id'] for p in save({'serginnetti':{'top':'48'}})], [shirt.id])
+        self.assertEqual(save({}), [])
+
     def test_cold_feed_and_completion_cannot_be_bypassed(self):
         with self.assertRaises(HTTPException) as err: _feed_scored_items(self.db,self.user,limit=20)
         self.assertEqual(err.exception.status_code,409)

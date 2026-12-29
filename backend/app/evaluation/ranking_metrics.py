@@ -118,3 +118,30 @@ def both_at_k(
 ) -> float:
   both = _relevant_set(taste_positive_ids) & _relevant_set(fit_positive_ids)
   return share_at_k(ranked_ids, both, k)
+
+
+def average_precision_at_k(ranked_ids, relevant_ids, k: int) -> float:
+  """Empty relevance sets contribute zero to the user macro-average."""
+  relevant = _relevant_set(relevant_ids)
+  if not relevant or k <= 0:
+    return 0.0
+  hits, total = 0, 0.0
+  for position, pid in enumerate(_top_k(ranked_ids, k), 1):
+    if pid in relevant:
+      hits += 1
+      total += hits / position
+  return total / min(len(relevant), k)
+
+
+def intra_list_diversity(vectors) -> float | None:
+  """Average pairwise cosine distance of known sparse descriptors."""
+  from itertools import combinations
+  from math import sqrt
+  normalized = []
+  for vector in vectors:
+    norm = sqrt(sum(value * value for value in vector.values()))
+    if norm:
+      normalized.append({name: value / norm for name, value in vector.items()})
+  distances = [max(0., 1 - sum(v * b.get(k, 0.) for k, v in a.items()))
+               for a, b in combinations(normalized, 2)]
+  return sum(distances) / len(distances) if distances else None

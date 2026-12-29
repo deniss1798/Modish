@@ -13,6 +13,7 @@ router = APIRouter(prefix='/catalog/discovery', tags=['catalogue discovery'])
 def list_catalogue(category: str | None = Query(default=None, max_length=40),
                    q: str | None = Query(default=None, max_length=160),
                    source: str | None = Query(default=None, max_length=64),
+                   merchant_size: str | None = Query(default=None, max_length=12),
                    min_price: int | None = Query(default=None, ge=0),
                    max_price: int | None = Query(default=None, ge=0),
                    cursor: str | None = Query(default=None, max_length=1024),
@@ -22,7 +23,7 @@ def list_catalogue(category: str | None = Query(default=None, max_length=40),
   user = user_from_token(credentials, db)
   try:
     return catalogue_page(db, user, category=category, q=q, source=source,
-        min_price=min_price, max_price=max_price, cursor=cursor, limit=limit)
+        merchant_size=merchant_size, min_price=min_price, max_price=max_price, cursor=cursor, limit=limit)
   except DiscoveryError as error:
     raise HTTPException(status_code=error.status, detail=str(error)) from error
 

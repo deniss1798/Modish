@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 from .catalog.size_resolver import resolve_size
 from .garment_roles import product_role
+from .shop_sizes import selected_label
+from .measurement_sizes import measurement_label, covered_slots
 
 SLOT_CATEGORIES = {'top': 'рубашки', 'bottom': 'брюки', 'one_piece': 'платья', 'shoes': 'обувь'}
 _UNSET = object()
@@ -52,9 +54,23 @@ def requested_size_for_product(fit, product) -> tuple[str | None, str | None]:
     # at the API/update boundary, without copying every slot for each garment.
     stored = (getattr(fit, 'size_profile_json', None) or {}) if fit else {}
     selected = (stored.get('sizes') or {}).get(slot) or {}
+    estimated = measurement_label(fit, product, slot)
+    if estimated is not None:
+        if not estimated:
+            return None, None
+        return estimated, 'SHOP' if estimated.replace('.', '').isdigit() else 'LETTER'
     if selected.get('state') != 'confirmed':
         return None, None
     values = selected.get('value'), selected.get('system')
+    if all(isinstance(value, str) and value for value in values):
+        label = selected_label(fit, product, slot)
+        if label:
+            if label.isalpha():
+                return label, 'LETTER'
+            # Keep explicit letter inventory at multi-brand stores available.
+            sizes = getattr(product, 'available_sizes', None)
+            if isinstance(sizes, (tuple, list)) and len(sizes) == 1 and str(sizes[0]).replace(',', '.').replace('.', '').isdigit():
+                return label, 'SHOP'
     # Valid stored values are immutable strings. Preserve defensive behavior
     # for malformed JSON values too, so callers cannot mutate the profile.
     return values if all(value is None or isinstance(value, str) for value in values) else deepcopy(values)
@@ -62,7 +78,14 @@ def requested_size_for_product(fit, product) -> tuple[str | None, str | None]:
 
 def missing_fit_requirements(fit) -> list[str]:
     profile = size_profile_to_api(fit)
-    missing = [slot for slot, size in profile['sizes'].items() if size.get('state') != 'confirmed']
+    covered = covered_slots(fit)
+    # In measurements-only mode separates can be offered even when no
+    # one-piece cut matches all three axes. Dresses still need their own match.
+    required = set(SLOT_CATEGORIES)
+    if {'top', 'bottom'} <= covered:
+        required.discard('one_piece')
+    missing = [slot for slot, size in profile['sizes'].items()
+               if slot in required and size.get('state') != 'confirmed' and slot not in covered]
     if not profile['height_confirmed']:
         missing.append('height')
     if not fit or fit.gender_target not in {'menswear', 'womenswear', 'unisex'}:

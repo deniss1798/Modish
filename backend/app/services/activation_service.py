@@ -19,6 +19,7 @@ from .catalog.candidate_scan import iter_size_candidates
 from .catalog.size_resolver import may_match_flat_size
 from .catalog.stock_freshness import fresh_stock_conditions
 from .garment_roles import product_role
+from .measurement_sizes import apply_measurements, covered_slots, estimate_reason
 from .fit_size_profile import requested_size_for_product
 from .product_identity import product_identity_keys
 
@@ -34,6 +35,10 @@ from .recommendation_budget import check_ranking_budget
 from .outfit_policy import MAX_RECOMMENDED_OUTFITS, EMPTY_OUTFITS_MESSAGE
 from .affordable_candidates import AffordableCandidates
 from .recommendation_capabilities import recommendation_features
+
+CLOTHING_CHOICES = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL',
+                    *(str(n) for n in range(38, 63, 2))]
+SHOE_CHOICES = [f'{n / 2:g}' for n in range(68, 95)]
 
 MIN_SWIPES = 15
 SWIPE_TARGET = 20
@@ -82,7 +87,7 @@ def _required_roles_available(db, *, required_roles, conditions, hidden, hidden_
     approximate category query may establish that a role is unavailable.
     """
     query = select(Product.id, Product.title, Product.category, Product.category_name,
-                   Product.subcategory, Product.available_sizes).where(*conditions)
+                   Product.subcategory, Product.source, Product.brand, Product.external_id, Product.available_sizes).where(*conditions)
     if hidden:
         query = query.where(Product.id.notin_(hidden))
     loaded = {value.id: value for value in db.identity_map.values()
@@ -173,6 +178,10 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
     # An explicit category expresses current intent. Learned interests rank the
     # selection, but must not veto a request to explore shoes or outerwear.
     restrict_categories = restrict_categories and not (filters and filters.categories)
+    # A previously unavailable category (notably footwear) cannot have accrued
+    # likes yet. Only the chosen source/slot may supplement learned interests.
+    from .shop_sizes import selected_label, shop_choices
+    allow_shop = bool(restrict_categories and not fit.interest_categories and (shop_choices(fit) or covered_slots(fit)))
     wanted = set(profile.style_preferences or []) | set(taste.liked_styles or [])
     style_conditions = [cast(Product.style_tags, String).ilike(f'%"{s}"%') for s in sorted(wanted & STYLES)]
     style_match = or_(*style_conditions) if style_conditions else Product.id.is_(None)
@@ -185,9 +194,10 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
             condition = func.lower(column) == str(value).lower() if kind == 'brand' else cast(column, String).ilike(f'%"{value}"%')
             affinity_order += case((condition, scale * max(-1., min(1., float(weight) / 6))), else_=0.0)
     # Popularity is scoped to women and the same price segment by the outer query.
+    popularity_at = db.info.get('recommendation_as_of') or datetime.now(timezone.utc)
     popularity = select(RecommendationEventV2.product_id.label('pid'), func.count().label('n')).where(
         RecommendationEventV2.event_type.in_(['like', 'save']),
-        RecommendationEventV2.created_at >= (db.info.get('recommendation_as_of') or datetime.now(timezone.utc)) - timedelta(days=60),
+        RecommendationEventV2.created_at.between(popularity_at - timedelta(days=60), popularity_at),
     ).group_by(RecommendationEventV2.product_id).subquery()
     # Legacy feeds store merchant category paths, not just canonical labels.
     # Resolve the small category vocabulary first, without a recency cutoff.
@@ -227,7 +237,7 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
     pool = []
     finalist_scores = {}
     for category in CATEGORIES:
-        if restrict_categories and category not in interests:
+        if restrict_categories and not allow_shop and category not in interests:
             continue
         if replay is None and not any(category_values[category]):
             continue
@@ -249,7 +259,10 @@ def candidate_pool(db, user, session, *, exclude_ids=(), restrict_categories=Fal
                 if not product_ok(product, fit, session, rules=rules, taste_only=taste_only,
                                   diagnostics=diagnostics):
                     continue
-                if restrict_categories and not (features(product)['category'] & interests): continue
+                if restrict_categories and not (features(product)['category'] & interests):
+                    label = selected_label(fit, product, product_role(product)) if allow_shop else None
+                    if not label or requested_size_for_product(fit, product)[0] != label:
+                        continue
                 if filters and filters.active and not filters.matches(product):
                     if diagnostics is not None:
                         diagnostics.filters_rejected = True
@@ -327,7 +340,7 @@ def _sequence_capacity(capacities, *, last_category=None, last_run=0):
 
 
 def diverse_products(products, limit, *, exploration=False, allow_category_fallback=False,
-                     exploration_offset=0, selection_sources=None):
+                     exploration_offset=0, selection_sources=None, policy=None):
     remaining = list(products)
     result = []
     categories, brands = Counter(), Counter()
@@ -342,7 +355,9 @@ def diverse_products(products, limit, *, exploration=False, allow_category_fallb
         indexes = list(range(len(remaining)))
         explore = exploration and (exploration_offset + len(result)) % 5 == 4
         midpoint = len(indexes)//2
-        if explore:
+        if policy is not None:
+            indexes, labels, preferred = policy.order(remaining, exploration_offset + len(result), result)
+        elif explore:
             indexes = indexes[midpoint:] + indexes[:midpoint]
         # Prefer another merchant among nearby qualified candidates, without
         # crossing the exploration boundary or making a seller mandatory.
@@ -351,7 +366,8 @@ def diverse_products(products, limit, *, exploration=False, allow_category_fallb
                 return getattr(p, 'source_id', None) or getattr(p, 'source', None)
             last = seller(result[-1])
             if last and last == seller(result[-2]):
-                end = min(8, len(indexes) - midpoint if explore else len(indexes))
+                end = min(8, (preferred or len(indexes)) if policy else
+                          (len(indexes) - midpoint if explore else len(indexes)))
                 indexes[:end] = sorted(indexes[:end], key=lambda i: seller(remaining[i]) in (None, last))
         chosen = None
         # Brand variety is a preference, not an availability constraint. A
@@ -384,7 +400,9 @@ def diverse_products(products, limit, *, exploration=False, allow_category_fallb
         if selection_sources is not None:
             # A sparse/diversity-constrained pool may only offer its strongest
             # remaining choice. Do not label that fallback as softer discovery.
-            selection_sources[remaining[chosen].id] = 'soft_exploration' if explore and len(remaining) > 1 and chosen >= midpoint else 'taste_match'
+            selection_sources[remaining[chosen].id] = (
+                labels.get(chosen, 'taste_match') if policy else
+                'soft_exploration' if explore and len(remaining) > 1 and chosen >= midpoint else 'taste_match')
         p = remaining.pop(chosen)
         cat = normalize_category(p.category or '')
         remaining_categories[cat] -= 1
@@ -394,7 +412,7 @@ def diverse_products(products, limit, *, exploration=False, allow_category_fallb
 
 @profile_input_writer('user')
 def configure(db, user, *, age_group, clothing_size, shoe_size, styles, price_segment,
-              clothing_size_system=None, shoe_size_system=None, height=None, sizes=None, gender_target=None):
+              clothing_size_system=None, shoe_size_system=None, height=None, sizes=None, gender_target=None, shop_sizes=None, body_measurements=None):
     from .onboarding_service import apply_step1, apply_step3
     if gender_target not in {'menswear', 'womenswear', 'unisex'}:
         raise HTTPException(status_code=400, detail='Явно выберите гардероб.')
@@ -410,8 +428,14 @@ def configure(db, user, *, age_group, clothing_size, shoe_size, styles, price_se
     if age_group not in {'18-24', '25-34', '35-44', '45+'}:
         raise HTTPException(status_code=400, detail='Укажите возрастную группу.')
     size = normalize_size_token(clothing_size)
-    shoe = normalize_size_token(shoe_size)
-    if size not in {'XXS','XS','S','M','L','XL','XXL','XXXL','40','42','44','46','48','50','52','54','56'} or shoe not in {str(n) for n in range(34, 43)}:
+    shoe = normalize_size_token(shoe_size).replace(',', '.')
+    from types import SimpleNamespace
+    measurements = {**(getattr(fit, 'body_measurements_json', None) or {}), **(body_measurements or {})}
+    covered = covered_slots(SimpleNamespace(gender_target=gender_target, body_measurements_json=measurements))
+    if ((size not in CLOTHING_CHOICES and (size or not {'top', 'bottom'} <= covered))
+            or (shoe not in SHOE_CHOICES and (shoe or 'shoes' not in covered))):
+        if measurements and (not size or not shoe):
+            raise HTTPException(status_code=400, detail='Недостаточно данных для подбора по меркам.')
         raise HTTPException(status_code=400, detail='Укажите размер одежды и обуви.')
     session = db.get(ActivationSession, user.id)
     if session and session.completed_at:
@@ -435,7 +459,19 @@ def configure(db, user, *, age_group, clothing_size, shoe_size, styles, price_se
     if height is not None:
         fit.height_cm = height
         user.height_cm = height
-    fit.style_constraints = {**(fit.style_constraints or {}), **systems}
+    constraints = {**(fit.style_constraints or {}), **systems}
+    measurements_changed = apply_measurements(fit, body_measurements)
+    if measurements_changed:
+        constraints.pop('shop_sizes', None)
+        session.swipe_product_ids = list((session.swipes_json or {}).keys())
+    if shop_sizes is not None and constraints.get('shop_sizes', {}) != shop_sizes:
+        if shop_sizes:
+            constraints['shop_sizes'] = shop_sizes
+        else:
+            constraints.pop('shop_sizes', None)
+        # Rebuild the remaining deck while retaining already rated identities.
+        session.swipe_product_ids = list((session.swipes_json or {}).keys())
+    fit.style_constraints = constraints
     # Old onboarding inferred categories from tags. The first feed must use
     # categories the person actually liked, then explicit profile interests.
     fit.interest_categories = []
@@ -454,8 +490,8 @@ def _require_activation_gender(fit):
 
 
 def swipe_card(product, fit, *, taste_only):
-    from ..schemas.api_product import product_to_api
-    item = product_to_api(product)
+    from ..schemas.api_product import personal_product_to_api
+    item = personal_product_to_api(product, fit)
     if taste_only and as_rubles(product.price) > as_rubles(fit.budget_max):
         item['above_budget'] = True
     return item
@@ -561,7 +597,13 @@ def reasons_for(product, profile, fit, taste, session):
         reason = f'Вам нравились вещи из категории «{category.replace("_", " ")}»'
     facts = []
     matched = _matched_confirmed_size(product, fit)
-    if matched is not None:
+    size, system = requested_size_for_product(fit, product)
+    estimated = estimate_reason(fit, product)
+    if estimated and confirmed_size(product, fit, session):
+        facts.append(estimated)
+    elif system == 'SHOP' and confirmed_size(product, fit, session):
+        facts.append(f'Маркировка магазина {size.replace(".", ",")}')
+    elif matched is not None:
         facts.append(f'Ваш размер {matched.normalized_size}' if matched.size_system in {'LETTER', 'WAIST'}
                      else f'Есть размер {matched.normalized_size} {matched.size_system}')
     maximum = getattr(fit, 'budget_max', None)
@@ -580,7 +622,9 @@ def _wow_explanation(products, profile, fit):
         total = sum((as_rubles(p.price) for p in products), as_rubles(0))
         if 0 < total <= as_rubles(maximum):
             parts.append(f'до {maximum} ₽')
-    if products and all(_matched_confirmed_size(p, fit) is not None for p in products):
+    if any(p is not None and estimate_reason(fit, p) for p in products):
+        parts.append('Размеры подобраны по меркам, посадка может отличаться')
+    elif products and all(_matched_confirmed_size(p, fit) is not None for p in products):
         parts.append('Размеры указаны в наличии')
     return ' · '.join(parts)
 
@@ -592,15 +636,41 @@ def personalized_feed(db, user, session, *, limit=20, exclude_ids=(), filters=No
     from .mie_scoring import load_user_taste_feature_map
     from .recommendation_context import context_for
     context = context or (context_for(scenario) if scenario != 'daily' else None)
+    from .recommendation_config import feed_experiments
+    from .mie_policy import AdaptiveWeights, SlatePolicy, apply_rarity_delta, evidence, recent_evidence
+    from .mie_scoring import profile_confidence
+    flags = feed_experiments()
     taste_features = load_user_taste_feature_map(db, user_id=user.id)
-    scorer = AffinityScorer(profile, taste, fit=fit,
+    policy = signal = provider = None
+    if flags:
+        now = db.info.get('recommendation_as_of') or datetime.now(timezone.utc)
+        history = (recent_evidence(db, user.id, now) if flags - {'cold_start'} else [])
+        if 'inverse_popularity' in flags:
+            apply_rarity_delta(taste_features, history, now)
+        signal = evidence(history, profile_confidence(taste_features), now)
+        if 'adaptive_ranking' in flags:
+            provider = AdaptiveWeights()
+        if 'adaptive_exploration' in flags:
+            styles = set(profile.style_preferences or ())
+            styles.update(value for (kind, value), (pref, conf) in taste_features.items()
+                          if kind == 'style' and pref > 0 and conf >= .25)
+            policy = SlatePolicy(signal, frozenset(styles))
+    scorer = AffinityScorer(profile, taste, fit=fit, weight_provider=provider, evidence=signal,
         seen_counts=load_ranking_seen_counts(db, user_id=user.id,
             as_of=db.info.get('recommendation_as_of') or datetime.now(timezone.utc)),
         taste_features=taste_features, context=context)
-    pool = candidate_pool(db, user, session, exclude_ids=exclude_ids, restrict_categories=True,
+    # A missing interest list is distinct from an explicitly chosen category.
+    # Do not broaden an existing profile or bypass the onboarding endpoint.
+    cold_styles = set(profile.style_preferences or ()) & STYLES
+    cold = bool('cold_start' in flags and cold_styles and session.completed_at
+                and not (fit.interest_categories or taste.liked_categories or taste.category_weights)
+                and not (filters and filters.categories))
+    pool = candidate_pool(db, user, session, exclude_ids=exclude_ids, restrict_categories=not cold,
                           filters=filters, context=context, taste_features=taste_features,
                           scorer=scorer, preferences=(profile, fit, taste), source=source,
                           diagnostics=diagnostics)
+    if cold:
+        pool = [p for p in pool if features(p)['style'] & cold_styles]
     viewed = db.scalar(select(func.count()).select_from(ActivationExposure).where(ActivationExposure.user_id == user.id)) or 0
     first = viewed < 20
     cap = min(max(1, limit), 20 - viewed) if first else min(max(1, limit), 30)
@@ -608,9 +678,15 @@ def personalized_feed(db, user, session, *, limit=20, exclude_ids=(), filters=No
     # Only already-admitted alternatives participate; small first-session pages
     # continue the schedule from actual visible exposures, not prefetch counts.
     selection_sources = {}
-    chosen = diverse_products(pool, cap, exploration=True, exploration_offset=viewed,
+    offset = viewed
+    if policy and not first:
+        # ActivationExposure intentionally stops at twenty. Continue using
+        # attributable visible deliveries, never the number of prefetched rows.
+        offset = max(viewed, len({r.meta_json['impression_id'] for r in history
+            if r.event_type == 'view' and (r.meta_json or {}).get('attributed') and r.meta_json.get('impression_id')}))
+    chosen = diverse_products(pool, cap, exploration=True, exploration_offset=offset,
                               allow_category_fallback=bool(filters and filters.categories),
-                              selection_sources=selection_sources)
+                              selection_sources=selection_sources, policy=policy)
     if publish:
         issued = list(session.issued_feed_ids or [])
         session.issued_feed_ids = list(dict.fromkeys(issued + [p.id for p in chosen]))[-200:]
@@ -621,9 +697,9 @@ def personalized_feed(db, user, session, *, limit=20, exclude_ids=(), filters=No
         if evaluation.taste_reasons and evaluation.taste_score > .6:
             reasons = [evaluation.taste_reasons[0], *reasons[-1:]]
         rows.append(ScoredProduct(product=p, final_score=evaluation.affinity,
-            breakdown=evaluation.breakdown,
+            breakdown=evaluation.breakdown, weights=evaluation.weights, experiments=tuple(sorted(flags)),
             reason=reasons[0] if reasons else 'Подборка для вас', reasons=reasons,
-            candidate_sources=['style_category_pool', selection_sources[p.id],
+            candidate_sources=['profile_style_pool' if cold else 'style_category_pool', selection_sources[p.id],
                 *(['exploration_prior'] if evaluation.exploration_reasons else [])],
             algorithm_version='activation_rules_v3_mie', ranking_algorithm='first_session_feed' if first else 'segment_rules_v3_mie'))
     return rows

@@ -142,6 +142,7 @@ class Product {
     this.merchantSizes = const [],
     this.catalogueSizeLabels = const [],
     this.sizeNotice = '',
+    this.estimatedSize = '',
   });
 
   final String id;
@@ -184,6 +185,7 @@ class Product {
   /// Unverified labels for visually identical merchant offers, for display only.
   final List<String> catalogueSizeLabels;
   final String sizeNotice;
+  final String estimatedSize;
 
   Set<String> get identityKeys {
     final keys = <String>{'id:$id'};
@@ -308,6 +310,7 @@ class Product {
             .map((row) => MerchantSize.fromApi(Map<String, dynamic>.from(row)))
             .where((size) => size.rawSize.trim().isNotEmpty),
       ),
+      estimatedSize: json['estimated_size']?.toString() ?? '',
       sizeNotice: '${json['size_notice'] ?? ''}',
     );
   }
@@ -328,10 +331,12 @@ class Product {
 
 class FeedCard {
   const FeedCard({
+    this.impressionId,
     required this.product,
     required this.reason,
     this.reasons = const [],
   });
+  final String? impressionId;
   final Product product;
   final String reason;
   final List<String> reasons;
@@ -351,6 +356,9 @@ class FeedCard {
     final p = json['product'];
     final rs = json['reasons'];
     return FeedCard(
+      impressionId: json['impression_id'] is String
+          ? json['impression_id'] as String
+          : null,
       product: p is Map<String, dynamic>
           ? Product.fromApi(p)
           : Product.fromApi({}),

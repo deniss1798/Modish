@@ -4,6 +4,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/widgets/modish_widgets.dart';
 import 'fit_sizes.dart';
+import 'body_measurements.dart';
 
 /// Редактирование параметров подборки (без фото).
 class EditProfileScreen extends StatefulWidget {
@@ -28,6 +29,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late TextEditingController _shoe;
   late TextEditingController _budgetMax;
   String? _gender;
+  late final MeasurementDraft _measurements;
   final Set<String> _categories = {};
   final Set<String> _styles = {};
 
@@ -54,6 +56,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   void initState() {
     super.initState();
     final f = widget.controller.fitProfile;
+    _measurements = MeasurementDraft(f);
     _height = TextEditingController(
       text: (f['size_profile'] as Map?)?['height_confirmed'] == false
           ? ''
@@ -122,15 +125,24 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final bottom = sizeChoice(_bottomSize.text);
     final dress = sizeChoice(_size.text);
     final shoes = sizeChoice(_shoe.text, footwear: true);
+    final autoClothes = gender == 'womenswear' && _measurements.clothing;
+    final autoShoes = gender == 'womenswear' && _measurements.footwear;
+    if (!_measurements.valid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Проверьте мерки в сантиметрах.')),
+      );
+      return;
+    }
     if (h == null ||
         h < 50 ||
         h > 250 ||
-        top == null ||
-        bottom == null ||
-        dress == null ||
-        shoes == null ||
-        top['system'] == 'WAIST' ||
-        dress['system'] == 'WAIST') {
+        (top == null && (!autoClothes || _topSize.text.trim().isNotEmpty)) ||
+        (bottom == null &&
+            (!autoClothes || _bottomSize.text.trim().isNotEmpty)) ||
+        (dress == null && (!autoClothes || _size.text.trim().isNotEmpty)) ||
+        (shoes == null && (!autoShoes || _shoe.text.trim().isNotEmpty)) ||
+        top?['system'] == 'WAIST' ||
+        dress?['system'] == 'WAIST') {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -153,9 +165,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       height: h,
       weight: w,
       genderTarget: gender!,
-      clothingSize: dress['value']!,
-      shoeSize: shoes['value']!,
+      clothingSize: dress?['value'] ?? '',
+      shoeSize: shoes?['value'] ?? '',
       sizes: {'top': top, 'bottom': bottom, 'one_piece': dress, 'shoes': shoes},
+      bodyMeasurements: _measurements.changes,
       budgetMin: 0,
       budgetMax: bMax,
       interestCategories: _categories.toList(),
@@ -209,7 +222,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           padding: const EdgeInsets.all(20),
           children: [
             Text(
-              widget.setupMode
+              _measurements.enabled && _gender == 'womenswear'
+                  ? 'Укажите рост и мерки или привычные размеры. Обновим ленту и образы.'
+                  : widget.setupMode
                   ? 'Подтвердите размеры и рост. Сохранённые вещи и ваши предпочтения останутся на месте.'
                   : 'Укажите размеры по категориям. Фото и дополнительные мерки не обязательны.',
               style: AppTextStyles.bodyMuted,
@@ -264,6 +279,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (_measurements.enabled && _gender == 'womenswear') ...[
+                    MeasurementFields(
+                      draft: _measurements,
+                      onChanged: _rebuild,
+                      enabled: !widget.controller.isLoading,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   TextField(
                     key: const ValueKey('fit-top-size'),
                     controller: _topSize,
@@ -294,7 +317,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     TextField(
                       key: const ValueKey('fit-shoe-size'),
                       controller: _shoe,
-                      keyboardType: TextInputType.number,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       decoration: const InputDecoration(
                         labelText: 'Обувь (EU)',
                         hintText: 'EU 38',

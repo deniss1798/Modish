@@ -5,7 +5,10 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import Field
+from ..schemas.fit_sizes import ShopSizePreferences
+from ..services.shop_sizes import shop_choices
+from ..services.measurement_sizes import apply_measurements
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,7 +16,7 @@ from ..services.recommendation_revision import profile_input_mutation
 
 from ..models import ActivationSession, FitProfile, User
 from ..schemas.fit_sizes import FitSizesInput, BodyMeasurementsInput
-from ..services.fit_size_profile import submitted_sizes, update_size_profile, size_profile_to_api
+from ..services.fit_size_profile import submitted_sizes, update_size_profile, size_profile_to_api, missing_fit_requirements
 from .deps import auth_scheme, get_db, user_from_token
 from .serializers import fit_to_api, norm_fit_tag_list, norm_style_scenario_list
 
@@ -22,11 +25,11 @@ router = APIRouter(tags=["fit-profile"])
 
 def _response(fp, activation):
   shoe = size_profile_to_api(fp)['sizes']['shoes']
-  return {**fit_to_api(fp), 'shoe_size': shoe['value'] if shoe.get('state') == 'confirmed' else None,
+  return {**fit_to_api(fp), 'measurement_sizing': True, 'shop_sizes': shop_choices(fp), 'shoe_size': shoe['value'] if shoe.get('state') == 'confirmed' else None,
           'activation_segment': activation.segment if activation else None}
 
 
-class FitProfilePatchRequest(BaseModel):
+class FitProfilePatchRequest(ShopSizePreferences):
   height: int = Field(ge=50, le=250)
   weight: int | None = Field(default=None, ge=20, le=400)
   gender_target: str = Field(pattern="^(menswear|womenswear|unisex)$")
@@ -117,14 +120,23 @@ def fit_profile_patch(
       constraints['clothing_size_system'] = payload.clothing_size_system
     if payload.shoe_size is not None:
       constraints['shoe_size_system']=payload.shoe_size_system
+    if 'shop_sizes' in payload.model_fields_set:
+      if payload.shop_sizes:
+        constraints['shop_sizes'] = payload.shop_sizes
+      else:
+        constraints.pop('shop_sizes', None)
     fp.style_constraints=constraints
     update_size_profile(fp, sizes=submitted_sizes(
         **({'clothing_size': payload.clothing_size} if 'clothing_size' in payload.model_fields_set else {}),
         clothing_system=payload.clothing_size_system, shoe_size=payload.shoe_size,
         shoe_system=payload.shoe_size_system,
         overrides=payload.sizes.model_dump(exclude_unset=True) if payload.sizes else None), height_confirmed=True)
-    if payload.body_measurements is not None:
-      fp.body_measurements_json = {**(fp.body_measurements_json or {}),
-          **payload.body_measurements.model_dump(exclude_unset=True)}
+    if payload.body_measurements is not None and apply_measurements(
+        fp, payload.body_measurements.model_dump(exclude_unset=True)):
+      fp.style_constraints = {k: v for k, v in constraints.items() if k != 'shop_sizes'}
+    measurement_only = payload.clothing_size == '' or payload.shoe_size == ''
+    if measurement_only:
+      if set(missing_fit_requirements(fp)) & {'top', 'bottom', 'one_piece', 'shoes'}:
+        raise HTTPException(status_code=400, detail='Недостаточно данных для подбора по меркам.')
   db.commit()
   return _response(fp, activation)

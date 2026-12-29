@@ -51,6 +51,279 @@ class ActiveMIERankingTests(unittest.TestCase):
         self.db.add(product); self.db.flush()
         return product
 
+    def test_explicit_shop_sizes_reach_swipes_and_complete_outfits(self):
+        from app.services.catalog.stock_freshness import availability_snapshot
+        from app.services.fit_size_profile import update_size_profile
+        from app.services.personal_size_gate import evaluate_personal_size
+        from app.services.catalog.size_resolver import exact_size_match
+        def offer(pid, source, title, category, label, stock='2', **extra):
+            raw = {'available':'true', 'sizes':label, 'param_размер':label, **extra}
+            if source == 'shoppinglive':
+                raw['param_остаток'] = stock
+            return self.add(pid, source=source, title=title, category=category, size_original=label,
+                            available_sizes=[label], feed_raw_json=raw)
+        update_size_profile(self.fit, sizes={slot:{'value':'L','system':'LETTER'}
+                                           for slot in ('top','bottom','one_piece')})
+        self.fit.interest_categories = []
+        top = offer('shirt', 'serginnetti', 'Рубашка', 'рубашки', '48')
+        offer('pants', 'shoppinglive', 'Брюки', 'брюки', '50')
+        offer('pair', 'shoppinglive', 'Лоферы', 'обувь', '38,5')
+        offer('wrong-shop', 'shoppinglive', 'Рубашка', 'рубашки', '48')
+        offer('wrong-slot', 'serginnetti', 'Брюки', 'брюки', '48')
+        offer('wrong-size', 'shoppinglive', 'Лоферы', 'обувь', '38')
+        zero = offer('zero', 'shoppinglive', 'Лоферы', 'обувь', '38,5', stock='0')
+        offer('mismatch', 'serginnetti', 'Рубашка', 'рубашки', '48', param_размер='50')
+        offer('explicit-unit', 'serginnetti', 'Рубашка', 'рубашки', '48', size_system='EU')
+        offer('unknown-stock', 'shoppinglive', 'Брюки', 'брюки', '50', stock=None)
+        sold = offer('sold', 'shoppinglive', 'Брюки', 'брюки', '50')
+        sold.available_sizes_detailed = [{'raw_size':'50','availability':'unavailable'}]
+        self.db.commit()
+        def feed():
+            return activation.personalized_feed(self.db, self.user, self.session, publish=False)
+        self.assertFalse(feed())
+        self.assertFalse(availability_snapshot(zero).available)
+        from app.schemas.api_product import product_to_api
+        self.assertEqual(product_to_api(zero)['availability_status'], 'out_of_stock')
+        self.fit.style_constraints = {'shop_sizes': {'serginnetti': {'top':'48'},
+                                      'shoppinglive': {'bottom':'50','shoes':'38.5'}}}
+        self.db.commit()
+        self.assertTrue(evaluate_personal_size(top, self.fit).eligible)
+        self.assertFalse(exact_size_match(top, '48', requested_system='RU'))
+        rows = feed()
+        self.assertEqual({row.product.id for row in rows}, {'shirt','pants','pair'})
+        self.assertTrue(all('Маркировка магазина' in ' '.join(r.reasons) for r in rows))
+        def looks():
+            return intent_outfits.build_intent_outfits(self.db, self.user,
+                IntentSpec(intent_type='outfit', budget_max=10000), intent_id='store', version=1, require_shoes=True)
+        result = looks()[0]
+        self.assertEqual(result['items'], {'top':'shirt','bottom':'pants','shoes':'pair'})
+        self.assertEqual(result['shop_size_labels'], {'top':'48','bottom':'50','shoes':'38.5'})
+        self.assertNotEqual(result['confidence']['fit'], 'confirmed')
+        offer('coat', 'serginnetti', 'Пальто', 'верхний_слой', '48')
+        self.db.commit()
+        self.assertIn('coat', {row.product.id for row in feed()})
+        self.fit.interest_categories = ['брюки']
+        self.db.commit()
+        self.assertEqual([row.product.id for row in feed()], ['pants'])
+        self.fit.interest_categories = []
+        self.fit.style_constraints = {}
+        self.db.commit()
+        self.assertFalse(feed())
+        self.assertFalse(looks())
+
+    def test_brand_letters_do_not_change_other_shops_or_categories(self):
+        from app.services.personal_size_gate import evaluate_personal_size
+        self.fit.style_constraints = {'shop_sizes': {'baon': {'bottom':'M'}, 'postmeridiem': {'top':'S'}}}
+        pants = self.add('letter', available_sizes=['M', '46'], feed_raw_json={'sizes':'M|46'})
+        wrong = self.add('wrong', source='postmeridiem', available_sizes=['M'], feed_raw_json={})
+        shirt = self.add('blouse', title='Рубашка', category='рубашки', source='postmeridiem',
+                         available_sizes=['S'], feed_raw_json={})
+        self.assertTrue(evaluate_personal_size(pants, self.fit).eligible)
+        self.assertTrue(evaluate_personal_size(shirt, self.fit).eligible)
+        self.assertFalse(evaluate_personal_size(wrong, self.fit).eligible)
+        self.fit.style_constraints = {}
+        self.assertFalse(evaluate_personal_size(pants, self.fit).eligible)
+
+    def test_shop_profile_roundtrip_and_validation(self):
+        from app.api.fit_profile import fit_profile_patch, FitProfilePatchRequest
+        from app.api.deps import create_access_token
+        from fastapi.security import HTTPAuthorizationCredentials
+        from pydantic import ValidationError
+        auth = HTTPAuthorizationCredentials(scheme='Bearer', credentials=create_access_token(self.user.id))
+        def patch_sizes(**changes):
+            return fit_profile_patch(FitProfilePatchRequest(height=168, gender_target='womenswear',
+                budget_max=25000, **changes), self.db, auth)
+        labels = {'shoppinglive':{'shoes':'38.5'},'baon':{'top':'M'}}
+        self.assertEqual(patch_sizes(shop_sizes=labels)['shop_sizes'],labels)
+        self.assertEqual(patch_sizes()['shop_sizes'],labels)
+        self.assertEqual(patch_sizes(shop_sizes={})['shop_sizes'],{})
+        for invalid in ({'serginnetti':{'shoes':'38'}}, {'shoppinglive':{'shoes':'EU38'}},
+                        {'other':{'top':'48'}}, {'baon':{'bottom':'999'}}):
+            with self.assertRaises(ValidationError):
+                patch_sizes(shop_sizes=invalid)
+
+    def test_one_profile_yields_distinct_brand_sizes_and_no_guess_outside_chart(self):
+        from app.services.measurement_sizes import estimates
+        from app.services.fit_size_profile import missing_fit_requirements
+        self.fit.size_profile_json = {'height_confirmed': True}
+        self.fit.body_measurements_json = {'chest_cm':92, 'waist_cm':72, 'hips_cm':100, 'foot_length_cm':24.1}
+        sizes = estimates(self.fit)
+        self.assertEqual({brand: label for (source, brand, slot), label in sizes.items()
+                          if slot == 'one_piece' and source in {'serginnetti','baon','postmeridiem'}},
+                         {'baon':'M', 'post meridiem':'L', 'serginnetti':'46'})
+        self.assertEqual({brand: label for (source, brand, slot), label in sizes.items()
+                          if slot == 'shoes' and source == 'shoppinglive'},
+                         {'ara':'38', 'caprice':'38', 'tamaris':'39', 'marco tozzi':'39', 'peter kaiser':'38.5'})
+        self.fit.body_measurements_json['chest_cm'] = 108
+        self.assertFalse(missing_fit_requirements(self.fit))
+        self.assertFalse(any(value for key,value in estimates(self.fit).items() if key[-1]=='one_piece'))
+        self.fit.body_measurements_json['foot_length_cm'] = 33
+        self.assertIn('shoes', missing_fit_requirements(self.fit))
+
+    def test_model_and_brand_measurements_require_real_stock(self):
+        from app.schemas.api_product import personal_product_to_api
+        from app.services.measurement_sizes import measurement_label
+        from app.services.personal_size_gate import evaluate_personal_size
+        self.fit.size_profile_json = {'height_confirmed': True}
+        self.fit.interest_categories = []
+        self.fit.body_measurements_json = {'chest_cm':92, 'waist_cm':72, 'hips_cm':100, 'foot_length_cm':24.1}
+
+        def offer(pid, brand, size, *, shoes=False, stock='2'):
+            return self.add(pid, brand=brand, source='shoppinglive', category='обувь' if shoes else 'рубашки',
+                title='Лоферы' if shoes else 'Рубашка', size_original=size, available_sizes=[size],
+                feed_raw_json={'available':'true', 'sizes':size, 'param_размер':size, 'param_остаток':stock})
+
+        def allowed(p):
+            return evaluate_personal_size(p, self.fit).eligible
+
+        for pid, brand, size in [('214399001','Monari','44'), ('214825001','Rabe','46'),
+                                 ('201869001','Helena Vera','M')]:
+            p = offer(pid, brand, size)
+            self.assertTrue(allowed(p))
+            self.assertEqual(personal_product_to_api(p, self.fit)['size_basis'], 'brand')
+        self.assertFalse(allowed(offer('214399002', 'Monari', '46')))
+        self.assertFalse(allowed(offer('201869002', 'Helena Vera', 'M', stock='0')))
+        self.assertFalse(allowed(offer('201869003', 'Helena Vera', 'M', stock=None)))
+        conflict = offer('201869004', 'Helena Vera', 'M')
+        conflict.raw_params_json = {'param_размер':'S'}
+        self.assertFalse(allowed(conflict))
+        self.assertFalse(allowed(offer('unknown', 'Unknown', '46')))
+        tunic = offer('217823001', 'Fabretti', '46')
+        self.assertEqual(personal_product_to_api(tunic, self.fit)['size_basis'], 'garment')
+        self.assertFalse(allowed(offer('217823002', 'Fabretti', '46', stock='0')))
+        self.assertFalse(allowed(offer('217823003', 'Fabretti', '50')))
+        ref = offer('999991001', 'Fabretti', '46')
+        self.assertEqual(personal_product_to_api(ref, self.fit)['size_basis'], 'reference')
+
+        for model, label in [('200438','38'), ('194695','37'), ('200281','39'), ('191214','39')]:
+            p = offer(model+'001', "Donna D'Oro", label, shoes=True)
+            self.assertTrue(allowed(p))
+            self.assertEqual(personal_product_to_api(p, self.fit)['size_basis'], 'insole')
+        dress = offer('214825003', 'Rabe', '46')
+        dress.title, dress.category = 'Платье', 'платья'
+        self.add('denim-feed', category='джинсы', title='Джинсы', available_sizes=['30','46'],
+            size_original='30', feed_raw_json={'available':'true','sizes':'30|46','param_размер':'30'})
+        pk = offer('999999002', 'Peter Kaiser', '38,5', shoes=True)
+        self.assertEqual(personal_product_to_api(pk, self.fit)['estimated_size'], '38,5')
+        model_pk = offer('204961001', 'Peter Kaiser', '39', shoes=True)
+        self.assertEqual(personal_product_to_api(model_pk, self.fit)['size_basis'], 'insole')
+        generic = offer('999999001', "Donna D'Oro", '39', shoes=True)
+        self.assertIn('По общей сетке', personal_product_to_api(generic, self.fit)['size_notice'])
+        self.assertFalse(allowed(offer('200281002', "Donna D'Oro", '38', shoes=True)))
+        self.db.commit()
+        self.db.expire_all()
+        ids = {row.product.id for row in activation.personalized_feed(self.db, self.user, self.session, publish=False)}
+        # A page can contain at most five shoes, so read the next page too.
+        more = activation.personalized_feed(self.db, self.user, self.session, publish=False, exclude_ids=tuple(ids))
+        ids.update(row.product.id for row in more)
+        self.assertEqual(ids, {'214399001','214825001','201869001','217823001','999991001','200438001',
+                               '194695001','200281001','191214001','999999001','999999002','204961001',
+                               '214825003','denim-feed'})
+        self.fit.body_measurements_json = {'foot_length_cm': 26}
+        # 26 cm is at the end of this insole table, without toe clearance.
+        self.assertEqual(measurement_label(self.fit, p), '')
+        self.assertFalse(allowed(p))
+
+    def test_baon_denim_is_one_variant_and_requires_both_measurements(self):
+        from app.services.personal_size_gate import evaluate_personal_size
+        from app.schemas.api_product import personal_product_to_api
+        self.fit.body_measurements_json = {'waist_cm':75, 'hips_cm':103}
+        p = self.add('denim', category='джинсы', title='Джинсы', available_sizes=['31','48'],
+            size_original='31', feed_raw_json={'available':'true','sizes':'31|48','param_размер':'31'})
+        self.assertEqual(personal_product_to_api(p, self.fit)['estimated_size'], '31')
+        p.raw_params_json = {'param_размер':'30'}
+        self.assertFalse(evaluate_personal_size(p, self.fit).eligible)
+        p.raw_params_json = {'param_размер':'31'}
+        p.available_sizes_detailed = [{'raw_size':'31','availability':'unavailable'}]
+        self.assertFalse(evaluate_personal_size(p, self.fit).eligible)
+        p.available_sizes_detailed = []
+        p.available_sizes = ['31','42']
+        p.feed_raw_json['sizes'] = '31|42'
+        self.assertFalse(evaluate_personal_size(p, self.fit).eligible)
+        p.available_sizes = ['31','48']
+        p.feed_raw_json['sizes'] = '31|48'
+        self.fit.body_measurements_json = {'waist_cm':75}
+        self.assertFalse(evaluate_personal_size(p, self.fit).eligible)
+
+    def test_measurements_select_by_brand_rebuild_feed_and_clear(self):
+        from app.api.fit_profile import fit_profile_patch, FitProfilePatchRequest
+        from app.api.deps import create_access_token
+        from fastapi.security import HTTPAuthorizationCredentials
+        from pydantic import ValidationError
+        auth = HTTPAuthorizationCredentials(scheme='Bearer', credentials=create_access_token(self.user.id))
+        def save(changes):
+            return fit_profile_patch(FitProfilePatchRequest(height=168, gender_target='womenswear',
+                budget_max=25000, body_measurements=changes), self.db, auth)
+        def feed():
+            return {row.product.id: row for row in activation.personalized_feed(
+                self.db, self.user, self.session, publish=False)}
+        def insert(pid, brand, size, stock='2'):
+            self.add(pid, brand=brand, source='shoppinglive', category='обувь', title='Лоферы',
+                available_sizes=[size], size_original=size, feed_raw_json={'available':'true',
+                'param_размер':size, 'sizes':size, 'param_остаток':stock})
+        self.fit.interest_categories = []
+        insert('ara-half', 'Ara', '38,5')
+        insert('ara-next', 'Ara', '39')
+        insert('tamaris', 'Tamaris', '39')
+        insert('other', 'Other', '39')
+        insert('sold', 'Caprice', '38.5', '0')
+        self.db.commit()
+        self.assertFalse(feed())
+        values = {'foot_length_cm':24.5, 'hips_cm':99}
+        self.assertEqual(save(values)['body_measurements'], values)
+        rows = feed()
+        self.assertEqual(set(rows), {'ara-half','tamaris'})
+        self.assertIn('По вашим меркам ≈ 38,5', ' '.join(rows['ara-half'].reasons))
+        self.assertEqual(save({'foot_length_cm':25})['body_measurements']['hips_cm'], 99)
+        self.assertEqual(set(feed()), {'ara-next'})
+        self.assertNotIn('foot_length_cm', save({'foot_length_cm':None})['body_measurements'])
+        self.assertFalse(feed())
+        for invalid in ({'foot_length_cm':245}, {'waist_cm': 'abc'}, {'chest_cm':False},
+                        {'foot_length_cm':float('nan')}, {'wrong_cm':50}):
+            with self.assertRaises(ValidationError):
+                save(invalid)
+
+    def test_measurements_follow_slot_chart_and_reject_wrong_proportions(self):
+        from app.services.measurement_sizes import measurement_label
+        from app.services.personal_size_gate import evaluate_personal_size
+        self.fit.body_measurements_json = {'chest_cm':89, 'waist_cm':69, 'hips_cm':97}
+        dress = self.add('post', source='postmeridiem', brand='Post Meridiem', title='Платье',
+            category='платья', available_sizes=['M'], feed_raw_json={'sizes':'M'})
+        self.assertTrue(evaluate_personal_size(dress, self.fit).eligible)
+        self.assertEqual(measurement_label(self.fit, dress), 'M')
+        self.fit.body_measurements_json['waist_cm'] = 77
+        self.assertFalse(evaluate_personal_size(dress, self.fit).eligible)
+        self.assertEqual(measurement_label(self.fit, dress), '')
+        pants = self.add('baon', available_sizes=['XL', '50'], feed_raw_json={'sizes':'XL|50'})
+        self.fit.body_measurements_json = {'chest_cm':96, 'waist_cm':79, 'hips_cm':108}
+        self.assertEqual(measurement_label(self.fit, pants), 'XL')
+        self.assertTrue(evaluate_personal_size(pants, self.fit).eligible)
+        pants.category = 'джинсы'
+        self.assertIsNone(measurement_label(self.fit, pants))
+        self.fit.gender_target = 'menswear'
+        self.assertIsNone(measurement_label(self.fit, dress))
+
+    def test_opt_in_cold_profile_keeps_hard_constraints_and_rejections(self):
+        self.fit.interest_categories = []
+        self.session.swipes_json = {'rejected': 'dislike'}
+        self.add('rejected')
+        self.add('new')
+        self.add('too-expensive', price=100000)
+        self.add('bad-size', available_sizes=['46'])
+        self.add('no-stock', is_available=0)
+        self.add('outside-styles', style_tags=['romantic'])
+        self.db.flush()
+        def feed():
+            return activation.personalized_feed(self.db, self.user, self.session, publish=False)
+        with patch.dict('os.environ', {'MODISH_MIE_EXPERIMENTS': ''}):
+            self.assertFalse(feed())
+        with patch.dict('os.environ', {'MODISH_MIE_EXPERIMENTS': 'cold_start'}):
+            rows = feed()
+            self.assertEqual([row.product.id for row in rows], ['new'])
+            self.assertIn('profile_style_pool', rows[0].candidate_sources)
+            self.fit.interest_categories = ['платья']
+            self.assertFalse(feed())
+
     def test_nearby_alternative_breaks_merchant_streak_without_dropping_stock(self):
         from app.services.activation_service import diverse_products
         products = [self.add(f'p-{index}', source='a' if index < 5 else 'b') for index in range(6)]

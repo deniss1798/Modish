@@ -9,7 +9,6 @@ import 'package:modish/features/outfits/outfits_screen.dart';
 import 'package:modish/features/recommendations/feed_screen.dart';
 import 'package:modish/features/products/models.dart' show FeedCard;
 import 'package:modish/features/recommendations/saved_screen.dart';
-import 'package:modish/features/recommendations/stylist_home.dart';
 import 'package:modish/features/shopping/shopping_task_screen.dart';
 import 'app_regressions_test.dart' show product;
 import 'feed_history_test.dart' show MemoryHistory;
@@ -42,6 +41,7 @@ class _JourneyApi extends ExtendedStylistApi {
           {...clothingBase(), 'style_direction': scenarios.last},
         ];
   final undoIds = <String>[];
+  final reactions = <String>[];
 
   @override
   Future<Map<String, dynamic>> createShoppingIntent(
@@ -85,7 +85,12 @@ class _JourneyApi extends ExtendedStylistApi {
     String? productId,
     String? outfitId,
     Map<String, dynamic>? meta,
-  }) async => {'undo_id': 'undo-price'};
+  }) async {
+    if (eventType == 'like' || eventType == 'skip') {
+      reactions.add('$eventType:$productId');
+    }
+    return {'undo_id': 'undo-price'};
+  }
 
   @override
   Future<void> undoSwipe(String id) async => undoIds.add(id);
@@ -147,21 +152,65 @@ void main() {
   });
 
   testWidgets(
-    'Build18 opens the working outfits route and generates office looks',
+    'Swipes on the photo advance the feed even with multiple images',
     (t) async {
       final api = _JourneyApi();
       final c = _controller(api)
-        ..activationStatus = {
-          'recommendation_features': ['stylist_v2', 'shopping_intent_v1'],
-        };
-      await _show(t, StylistHome(controller: c));
-      await _tap(t, find.text('В офис'));
-      expect(api.scenarios, ['office']);
+        ..productFeed = [
+          for (var i = 0; i < 12; i++)
+            FeedCard.fromApi({
+              'product': {
+                ...product('p$i'),
+                if (i == 0) 'image_urls': ['https://placehold.co/second.png'],
+              },
+            }),
+        ];
+      await _show(t, HomeScreen(controller: c));
+      final photo = find.byKey(const ValueKey('feed-product-photo'));
+      expect(find.text('1 / 2'), findsOneWidget);
+      await _tap(t, find.byTooltip('Следующее фото'));
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(api.reactions, isEmpty);
+      await t.timedDrag(
+        photo,
+        const Offset(150, 0),
+        const Duration(milliseconds: 220),
+      );
+      await t.pump(const Duration(milliseconds: 220));
+      await t.pumpAndSettle();
+      expect(api.reactions, ['like:p0']);
+      expect(c.currentProduct?.product.id, 'p1');
+      await t.timedDrag(
+        photo,
+        const Offset(-150, 0),
+        const Duration(milliseconds: 220),
+      );
+      await t.pump(const Duration(milliseconds: 220));
+      await t.pumpAndSettle();
+      expect(api.reactions, ['like:p0', 'skip:p1']);
+      expect(c.currentProduct?.product.id, 'p2');
+      await _tap(t, find.byTooltip('Отменить свайп'));
+      expect(c.currentProduct?.product.id, 'p1');
       expect(api.created, isEmpty);
-      expect(find.byType(OutfitCard), findsOneWidget);
-      expect(find.text('Пока нет образов'), findsNothing);
     },
   );
+
+  testWidgets('Build18 generates missing office looks in the outfits tab', (
+    t,
+  ) async {
+    final api = _JourneyApi();
+    final c = _controller(api)
+      ..activationStatus = {
+        'recommendation_features': ['stylist_v2', 'shopping_intent_v1'],
+      };
+    c.setTab(1);
+    await _show(t, OutfitsScreen(controller: c));
+    await _tap(t, find.text('В офис'));
+    expect(api.scenarios, ['office']);
+    expect(api.created, isEmpty);
+    expect(find.byType(OutfitCard), findsOneWidget);
+    expect(find.text('Пока нет образов'), findsNothing);
+  });
 
   testWidgets(
     'A visitor can inspect a sample without an account, including in landscape',
@@ -178,34 +227,48 @@ void main() {
     },
   );
 
-  for (final home in [false, true]) {
-    testWidgets(
-      'Search starts clean and keeps history and catalogue access, home=$home',
-      (t) async {
-        final api = _JourneyApi();
-        final c = _controller(api);
-        c.shoppingTask.result = response();
-        await _show(
-          t,
-          home ? StylistHome(controller: c) : FeedScreen(controller: c),
-        );
-        await _tap(t, find.byTooltip('Поиск'));
-        expect(c.shoppingTask.result, isNull);
-        expect(find.byTooltip('История запросов'), findsOneWidget);
-        expect(api.closures, isEmpty);
-        await _tap(t, find.text('Поиск по каталогу'));
-        expect(find.byType(SearchScreen), findsOneWidget);
-      },
-    );
-  }
+  testWidgets('Feed search opens the catalogue without clearing the stylist', (
+    t,
+  ) async {
+    final api = _JourneyApi();
+    final c = _controller(api);
+    final previous = response();
+    c.shoppingTask.result = previous;
+    await _show(t, FeedScreen(controller: c));
+    expect(find.byKey(const ValueKey('open-shopping-intent')), findsNothing);
+    await _tap(t, find.byTooltip('Поиск'));
+    expect(find.byType(SearchScreen), findsOneWidget);
+    expect(find.byType(ShoppingTaskScreen), findsNothing);
+    expect(c.shoppingTask.result, same(previous));
+    expect(api.closures, isEmpty);
+  });
 
   testWidgets(
-    'Office from home labels the base and deducts clothing from the request cap',
+    'Stylist in outfits starts clean with history and catalogue access',
+    (t) async {
+      final api = _JourneyApi();
+      final c = _controller(api)..setTab(1);
+      c.shoppingTask.result = response();
+      await _show(t, OutfitsScreen(controller: c));
+      await _tap(t, find.text('Подобрать со стилистом'));
+      expect(find.byType(ShoppingTaskScreen), findsOneWidget);
+      expect(c.shoppingTask.result, isNull);
+      expect(find.byTooltip('История запросов'), findsOneWidget);
+      expect(api.closures, isEmpty);
+      await _tap(t, find.text('Поиск по каталогу'));
+      expect(find.byType(SearchScreen), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Office from the stylist labels the base and deducts clothing from the request cap',
     (t) async {
       final api = _JourneyApi();
       final c = _controller(api);
-      await _show(t, StylistHome(controller: c));
-      await _tap(t, find.text('В офис'));
+      c.setTab(1);
+      await _show(t, OutfitsScreen(controller: c));
+      await _tap(t, find.text('Подобрать со стилистом'));
+      await _tap(t, find.widgetWithText(ActionChip, 'В офис'));
       expect(api.created, ['Образ в офис']);
       expect(find.text('Основа образа · без обуви'), findsOneWidget);
       final button = find.text('Подобрать обувь до 11800 ₽');

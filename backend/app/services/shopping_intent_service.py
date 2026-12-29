@@ -6,7 +6,7 @@ from sqlalchemy import select, func
 
 from ..models import ShoppingIntent, Product, User, FitProfile, Outfit
 from ..schemas.shopping_intent import IntentSpec
-from ..schemas.api_product import product_to_api
+from ..schemas.api_product import personal_product_to_api
 from .catalog.stock_freshness import available_product_conditions
 from .intent_eligibility import intent_facts, intent_product_problem, intent_commerce_problem, constraint_problem
 from .mie_scoring import load_user_taste_feature_map
@@ -202,7 +202,7 @@ def item_results(db, user, spec, *, excluded_ids=(), stats=None):
         seen.update(keys)
         reasons = product_reasons(product, fit, spec, facts=facts,
             taste_features=scorer.taste_features, behavior=getattr(taste, 'behavior_snapshot', {}))
-        result.append({'product': product_to_api(product), 'reasons': reasons[:3]})
+        result.append({'product': personal_product_to_api(product, fit), 'reasons': reasons[:3]})
         if len(result) == RESULT_LIMIT:
             break
     return result
@@ -248,7 +248,7 @@ def intent_response(db, user, intent, *, remember=False):
                     if keys & seen:
                         continue
                     seen.update(keys)
-                    products.append({'product': product_to_api(product), 'reasons': product_reasons(
+                    products.append({'product': personal_product_to_api(product, fit), 'reasons': product_reasons(
                         product, fit, spec, facts=intent_facts(product), taste_features=features,
                         behavior=getattr(taste, 'behavior_snapshot', {}))[:3]})
             else:

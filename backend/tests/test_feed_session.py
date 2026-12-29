@@ -81,6 +81,47 @@ class FeedSessionTests(unittest.TestCase):
                 'algorithm_version', 'ranking_algorithm', 'reason', 'reasons'})
             self.assertEqual(row['ranking_algorithm'], 'first_session_feed')
 
+    def test_opt_in_attribution_is_owned_idempotent_and_reversible(self):
+        from app.models import RecommendationEventV2 as Event
+        from app.services.mie_policy import replay_signals
+        from app.services.recommendation_config import feed_experiments
+        with patch.dict('os.environ', {'MODISH_MIE_EXPERIMENTS': 'adaptive_ranking,adaptive_exploration,inverse_popularity'}):
+            result = feeds.build_feed_response(self.bind, self.user_id, limit=20, with_impressions=True)
+            self.assertEqual(len(result), 20)
+            self.fixture.assert_oracle([r['product']['id'] for r in result])
+            with self.sessions() as db:
+                owner = db.get(User, self.user_id)
+                first, second = result[:2]
+                delivery = db.get(ProductImpression, first['impression_id'])
+                metadata = delivery.ranking_meta_json
+                self.assertEqual(set(metadata['experiment']), feed_experiments())
+                weights = metadata['final_score_weights']
+                self.assertAlmostEqual(sum(weights.values()), 1)
+                self.assertAlmostEqual(sum(metadata[k] * w for k, w in weights.items()), first['final_score'])
+                pid = first['product']['id']
+                request = EventRequest(event_type='like', product_id=pid, client_event_id='linked-test-1',
+                    meta={'surface': 'feed', 'impression_id': first['impression_id'],
+                          'rank_position': 500, '_rarity': 90, '_twin_signals_v1': [['bogus', 'data', 1]]})
+                receipt = record_product_event(db, owner, request)
+                self.assertTrue(record_product_event(db, owner, request)['idempotent'])
+                row = db.get(Event, receipt['undo_id'])
+                self.assertEqual(row.meta_json['rank_position'], 1)
+                self.assertEqual(row.meta_json['ranking_algorithm'], 'first_session_feed')
+                self.assertEqual(row.meta_json['impression_id'], delivery.id)
+                self.assertEqual(row.meta_json['_rarity'], 1)
+                now = datetime.now(timezone.utc)
+                signals = replay_signals([row, row], now)
+                self.assertTrue(signals)
+                self.assertNotIn(('bogus', 'data'), signals)
+                self.assertEqual(signals, replay_signals([row], now))
+                wrong = EventRequest(event_type='view', product_id=second['product']['id'],
+                    meta={'surface': 'feed', 'impression_id': delivery.id, 'rank_position': 80, 'attributed': True})
+                record_product_event(db, owner, wrong)
+                saved = db.scalar(select(Event).where(Event.product_id == second['product']['id'],
+                    Event.event_type == 'view').order_by(Event.created_at.desc()))
+                self.assertNotIn('impression_id', saved.meta_json)
+                self.assertNotIn('attributed', saved.meta_json)
+
     def test_proposal_is_bounded_detached_value_data(self):
         proposal = self.proposal()
         self.assertEqual(len(proposal.finalists), 20)

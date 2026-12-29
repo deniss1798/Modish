@@ -18,10 +18,11 @@ def log_feed_impressions(
   product_ids: list[str],
   source: str | None = None,
   ranking_metadata: dict[str, dict[str, Any]] | None = None,
-) -> None:
+) -> dict[str, str]:
   """Не ломает выдачу ленты, если миграция impressions ещё не применена."""
+  ids = {}
   if not product_ids:
-    return
+    return ids
   try:
     now = datetime.now(timezone.utc)
     src = (source or "").strip()[:64] or None
@@ -34,9 +35,10 @@ def log_feed_impressions(
       candidate_source = meta.get("candidate_source")
       if candidate_source is None and isinstance(meta.get("candidate_sources"), list):
         candidate_source = ",".join(str(x) for x in meta["candidate_sources"] if str(x).strip())
+      delivery_id = str(uuid4())
       db.add(
         ProductImpression(
-          id=str(uuid4()),
+          id=delivery_id,
           user_id=user_id,
           product_id=str(pid),
           source=src,
@@ -48,9 +50,11 @@ def log_feed_impressions(
           created_at=now,
         )
       )
+      ids[pid] = delivery_id
   except Exception:
     # Аналитика не должна откатывать ленту, если таблица ещё не создана.
     pass
+  return ids
 
 
 def analytics_summary(db: Session, *, days: int = 7) -> dict[str, Any]:

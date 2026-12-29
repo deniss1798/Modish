@@ -46,6 +46,8 @@ class FeedFinalist:
     candidate_sources: tuple
     algorithm_version: str
     ranking_algorithm: str
+    weights: tuple = ()
+    experiments: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,7 @@ def _exclusions(db, user_id, requested, as_of):
     hidden.update(db.scalars(select(RecommendationEventV2.product_id).where(
         RecommendationEventV2.user_id == user_id, RecommendationEventV2.product_id.is_not(None),
         RecommendationEventV2.event_type.in_(['like', 'dislike', 'skip', 'save']),
-        RecommendationEventV2.created_at >= as_of - timedelta(days=30)).distinct()))
+        RecommendationEventV2.created_at.between(as_of - timedelta(days=30), as_of)).distinct()))
     return set(map(str, hidden))
 
 
@@ -116,7 +118,8 @@ def _prepare(sessions, user_id, *, limit, source, scenario, filters, exclude_ids
             filters=filters, exclude_product_ids=excluded_ids, read_only=True, diagnostics=diagnostics)
         finalists = tuple(FeedFinalist(row.product.id, row.product.source_id, _product_evidence(row.product),
             row.final_score, tuple(row.breakdown.items()), row.reason, tuple(row.reasons),
-            tuple(row.candidate_sources), row.algorithm_version, row.ranking_algorithm)
+            tuple(row.candidate_sources), row.algorithm_version, row.ranking_algorithm,
+            row.weights, row.experiments)
             for row in scored[:100])
         check_ranking_budget(db)
         # Closing the read transaction releases its connection/cursors. Only
@@ -128,7 +131,7 @@ def _prepare(sessions, user_id, *, limit, source, scenario, filters, exclude_ids
             None if finalists else diagnostics.empty_reason())
 
 
-def _publish(sessions, user_id, proposal, *, source, scenario, filters):
+def _publish(sessions, user_id, proposal, *, source, scenario, filters, with_impressions=False):
     with sessions() as db:
         catalogue = lock_catalogue(db, proposal.finalists, excluded_ids=proposal.excluded_ids,
             excluded_identity_signature=proposal.excluded_identity_signature)
@@ -152,20 +155,22 @@ def _publish(sessions, user_id, proposal, *, source, scenario, filters):
                 if not valid or (filters and not filters.matches(product)):
                     raise RecommendationSnapshotChanged()
                 accepted.append(ScoredProduct(product, row.final_score, dict(row.breakdown), row.reason,
-                    list(row.reasons), list(row.candidate_sources), row.algorithm_version, row.ranking_algorithm))
+                    list(row.reasons), list(row.candidate_sources), row.algorithm_version, row.ranking_algorithm,
+                    row.weights, row.experiments))
             if activation:
                 activation.issued_feed_ids = list(dict.fromkeys(
                     [*(activation.issued_feed_ids or []), *(row.product_id for row in proposal.finalists)]))[-200:]
             else:
                 persist_recommendation_cache_ids(db, user_id=user_id, candidate_ids=proposal.candidate_ids,
                     top_ids=[row.product_id for row in proposal.finalists])
-            response = serialize_feed_delivery(db, user_id=user_id, scored=accepted, source=source, scenario=scenario)
+            response = serialize_feed_delivery(db, user_id=user_id, scored=accepted, fit=fit, source=source, scenario=scenario,
+                with_impressions=with_impressions)
         db.commit()
         return response
 
 
 def build_feed_response(bind, user_id, *, limit=30, source=None, scenario='daily', filters=None,
-                        exclude_ids=(), on_empty=None):
+                        exclude_ids=(), on_empty=None, with_impressions=False):
     sessions = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)
     try:
         _initialize(sessions, user_id)
@@ -177,7 +182,8 @@ def build_feed_response(bind, user_id, *, limit=30, source=None, scenario='daily
             proposal = _prepare(sessions, user_id, limit=limit, source=source, scenario=scenario,
                 filters=filters, exclude_ids=tuple(exclude_ids or ()))
             preparing = False
-            result = _publish(sessions, user_id, proposal, source=source, scenario=scenario, filters=filters)
+            result = _publish(sessions, user_id, proposal, source=source, scenario=scenario, filters=filters,
+                **({'with_impressions': True} if with_impressions else {}))
             if not result and proposal.empty_reason and on_empty is not None:
                 on_empty(proposal.empty_reason)
             return result

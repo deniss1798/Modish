@@ -144,7 +144,11 @@ def compute_fit_score(
 
   if not hard_reject and fit is not None:
     score += 0.10
-    reasons.append("Есть ваш размер")
+    from .fit_size_profile import requested_size_for_product
+    size, system = requested_size_for_product(fit, product)
+    from .measurement_sizes import estimate_reason
+    reasons.append(estimate_reason(fit, product) or (
+        f'Маркировка магазина {size}' if system == 'SHOP' else 'Есть ваш размер'))
     if product_passes_budget(product, fit):
       score += 0.08
       reasons.append("Цена в рамках бюджета")

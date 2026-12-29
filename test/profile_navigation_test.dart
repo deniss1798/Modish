@@ -45,6 +45,7 @@ class _ProfileApi extends FakeApi {
     String? category,
     String? query,
     String? source,
+    String? merchantSize,
     int? minPrice,
     int? maxPrice,
     String? cursor,

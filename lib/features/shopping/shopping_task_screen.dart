@@ -22,7 +22,6 @@ class ShoppingTaskScreen extends StatefulWidget {
   static void start(
     BuildContext context,
     AppController controller, {
-    String? occasion,
     String? savedProductId,
   }) {
     final task = controller.shoppingTask;
@@ -34,12 +33,9 @@ class ShoppingTaskScreen extends StatefulWidget {
     }
     // Leave the previous request available in history.
     task.clear();
-    if (occasion != null || savedProductId != null) {
+    if (savedProductId != null) {
       unawaited(
-        task.submit(
-          'Образ ${occasion ?? 'на каждый день'}',
-          savedProductId: savedProductId,
-        ),
+        task.submit('Образ на каждый день', savedProductId: savedProductId),
       );
     }
     Navigator.of(context).push(
@@ -407,7 +403,7 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                 ? 88
                 : kToolbarHeight,
             title: const Text(
-              'Ваш запрос',
+              'Стилист',
               maxLines: 2,
               style: AppTextStyles.sectionTitle,
             ),
@@ -457,7 +453,7 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                   children: [
                     if (result == null || _editing) ...[
                       const Text(
-                        'Что вы ищете?',
+                        'Что подобрать?',
                         style: AppTextStyles.screenTitle,
                       ),
                       const SizedBox(height: 12),
@@ -469,7 +465,7 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                         maxLines: 4,
                         textInputAction: TextInputAction.search,
                         decoration: const InputDecoration(
-                          hintText: 'Чёрные брюки в офис до 7 000 ₽',
+                          hintText: 'Например, образ в офис до 15 000 ₽',
                         ),
                         enabled: !task.busy,
                         onSubmitted: (_) => task.busy ? null : _submit(),
@@ -591,6 +587,33 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                         error: true,
                       ),
                     if (result == null && !task.busy) ...[
+                      if (widget.controller.supportsIntentClothingBase) ...[
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Образ по случаю',
+                          style: AppTextStyles.sectionTitle,
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final occasion in const [
+                              'На каждый день',
+                              'В офис',
+                              'На вечер',
+                            ])
+                              ActionChip(
+                                label: Text(occasion),
+                                onPressed: () {
+                                  _text.text =
+                                      'Образ ${occasion.toLowerCase()}';
+                                  _submit();
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       TextButton.icon(
                         onPressed: () => Navigator.push(
                           context,
@@ -611,26 +634,28 @@ class _ShoppingTaskScreenState extends State<ShoppingTaskScreen> {
                           icon: const Icon(Icons.bookmark_border),
                           label: const Text('Собрать образ из сохранённого'),
                         ),
-                      const SizedBox(height: 20),
-                      const Text(
-                        'Попробуйте запрос',
-                        style: AppTextStyles.sectionTitle,
-                      ),
-                      const SizedBox(height: 8),
-                      for (final example in [
-                        'Брюки в офис до 7000',
-                        'Платье до 8000, желательно чёрное',
-                        'Образ на свадьбу до 20000 без платья и каблуков',
-                      ])
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(example),
-                          trailing: const Icon(Icons.north_west),
-                          onTap: () {
-                            _text.text = example;
-                            _submit();
-                          },
+                      if (!widget.controller.supportsIntentClothingBase) ...[
+                        const SizedBox(height: 20),
+                        const Text(
+                          'Попробуйте запрос',
+                          style: AppTextStyles.sectionTitle,
                         ),
+                        const SizedBox(height: 8),
+                        for (final example in [
+                          'Брюки в офис до 7000',
+                          'Платье до 8000, желательно чёрное',
+                          'Образ на свадьбу до 20000 без платья и каблуков',
+                        ])
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(example),
+                            trailing: const Icon(Icons.north_west),
+                            onTap: () {
+                              _text.text = example;
+                              _submit();
+                            },
+                          ),
+                      ],
                     ],
                     if (task.busy)
                       _status(

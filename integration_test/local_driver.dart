@@ -7,7 +7,7 @@ import 'package:integration_test/integration_test_driver.dart';
 
 const _captureNames = {
   'wow',
-  'home',
+  'outfits',
   'feed',
   'feed-size-gap',
   'catalogue-consent',

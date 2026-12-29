@@ -24,7 +24,6 @@ import 'features/profile/edit_profile_screen.dart';
 import 'features/shopping/shopping_task_controller.dart';
 import 'features/recommendations/detail_screen.dart';
 import 'features/recommendations/feed_screen.dart';
-import 'features/recommendations/stylist_home.dart';
 import 'features/recommendations/feed_query.dart';
 import 'features/recommendations/models.dart';
 import 'features/recommendations/saved_screen.dart';
@@ -279,7 +278,7 @@ class AppController extends ChangeNotifier {
 
   AppStage stage = AppStage.splash;
 
-  /// 0 Подборка (товары), 1 Образы, 2 Сохранённое, 3 Профиль
+  /// 0 Лента, 1 Образы, 2 Сохранённое, 3 Профиль
   int tab = 0;
   bool authRegisterMode = true;
   FeedQuery _feedQuery = FeedQuery();
@@ -586,6 +585,7 @@ class AppController extends ChangeNotifier {
     required String shoeSize,
     required List<String> styles,
     required String priceSegment,
+    Map<String, double?>? bodyMeasurements,
     required int height,
   }) async {
     final generation = _sessionGeneration;
@@ -597,6 +597,7 @@ class AppController extends ChangeNotifier {
         shoeSize: shoeSize,
         styles: styles,
         priceSegment: priceSegment,
+        bodyMeasurements: bodyMeasurements,
         height: height,
       );
       if (!_isCurrentSession(generation)) return;
@@ -613,6 +614,15 @@ class AppController extends ChangeNotifier {
         'style_preferences': styles,
         'price_segment': priceSegment,
         'height': height,
+        if (activationStatus['measurement_sizing'] == true) ...{
+          'clothing_choices': activationStatus['clothing_choices'],
+          'shoe_choices': activationStatus['shoe_choices'],
+          'measurement_sizing': true,
+          'body_measurements': {
+            ...?activationStatus['body_measurements'] as Map?,
+            ...?bodyMeasurements,
+          },
+        },
         'preferences_ready': true,
       };
       _goOnboardingV2Sub(1);
@@ -1480,6 +1490,16 @@ class AppController extends ChangeNotifier {
   }
 
   /// Показ карточки в ленте: `view` один раз на товар за сессию, без блокирующего loading.
+  Map<String, dynamic> _feedMeta(String productId) {
+    final card = currentProduct;
+    return {
+      'surface': 'feed',
+      'scenario': feedScenario,
+      if (card?.product.id == productId && card?.impressionId != null)
+        'impression_id': card!.impressionId,
+    };
+  }
+
   Future<void> recordProductViewIfNeeded(String productId) async {
     final generation = _sessionGeneration;
     if (_productViewSent.contains(productId)) return;
@@ -1488,7 +1508,7 @@ class AppController extends ChangeNotifier {
       await api.recordRecommendationEvent(
         eventType: 'view',
         productId: productId,
-        meta: {'surface': 'feed', 'scenario': feedScenario},
+        meta: _feedMeta(productId),
       );
       if (!_isCurrentSession(generation)) return;
       try {
@@ -1558,10 +1578,10 @@ class AppController extends ChangeNotifier {
     final generation = _sessionGeneration;
     final advances = {'like', 'dislike', 'skip', 'save'}.contains(eventType);
     final eventMeta = <String, dynamic>{
-      if (currentProduct?.product.id == productId && tab == 0) ...{
-        'surface': 'feed',
-        'scenario': feedScenario,
-      },
+      if (currentProduct?.product.id == productId &&
+          tab == 0 &&
+          (meta?['surface'] == null || meta?['surface'] == 'feed'))
+        ..._feedMeta(productId),
       ...?meta,
     };
     if (_pendingProductActions.contains(productId)) return;
@@ -1637,6 +1657,7 @@ class AppController extends ChangeNotifier {
     required String clothingSize,
     String? shoeSize,
     Map<String, dynamic>? sizes,
+    Map<String, double?>? bodyMeasurements,
     required int budgetMin,
     required int budgetMax,
     List<String> interestCategories = const [],
@@ -1651,6 +1672,7 @@ class AppController extends ChangeNotifier {
         clothingSize: clothingSize,
         shoeSize: shoeSize,
         sizes: sizes,
+        bodyMeasurements: bodyMeasurements,
         budgetMin: budgetMin,
         budgetMax: budgetMax,
         interestCategories: interestCategories,
@@ -1981,13 +2003,10 @@ class HomeScreen extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final pages = [
-          if (controller.supportsStylist)
-            StylistHome(
-              key: ValueKey(controller.navigationSessionEpoch),
-              controller: controller,
-            )
-          else
-            FeedScreen(controller: controller),
+          FeedScreen(
+            key: ValueKey(controller.navigationSessionEpoch),
+            controller: controller,
+          ),
           OutfitsScreen(controller: controller),
           SavedScreen(controller: controller),
           ProfileScreen(controller: controller),

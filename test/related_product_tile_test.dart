@@ -120,13 +120,13 @@ void main() {
     });
   }
 
-  for (final (size, scale, hasRail) in [
-    (const Size(360, 780), 1.0, true),
-    (const Size(360, 900), 2.0, true),
-    (const Size(360, 640), 2.0, false),
-    (const Size(800, 400), 2.0, false),
+  for (final (size, scale) in [
+    (const Size(360, 780), 1.0),
+    (const Size(360, 900), 2.0),
+    (const Size(360, 640), 2.0),
+    (const Size(800, 400), 2.0),
   ]) {
-    testWidgets('Feed reserves room for complements at $size / $scale', (
+    testWidgets('Feed shows a single swipe card at $size / $scale', (
       tester,
     ) async {
       setViewport(tester, size);
@@ -145,16 +145,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.byType(RelatedProductTile),
-        hasRail ? findsOneWidget : findsNothing,
-      );
-      if (hasRail) {
-        expect(find.text('Брюки второго товара'), findsOneWidget);
-        await tester.tap(find.byType(RelatedProductTile));
-        await tester.pumpAndSettle();
-        expect(api.details, ['related']);
-      }
+      expect(find.byType(RelatedProductTile), findsNothing);
+      expect(find.text('С чем носить'), findsNothing);
+      expect(find.byTooltip('Сохранить'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });

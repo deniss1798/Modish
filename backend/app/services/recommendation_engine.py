@@ -36,6 +36,8 @@ class ScoredProduct:
   candidate_sources: list[str] = field(default_factory=list)
   algorithm_version: str = ALGORITHM_VERSION
   ranking_algorithm: str = DEFAULT_RANKING_ALGORITHM
+  weights: tuple[tuple[str, float], ...] = ()
+  experiments: tuple[str, ...] = ()
 
 
 @dataclass
@@ -102,14 +104,15 @@ def _batch_seen_counts(db: Session, *, user_id: str, product_ids: list[str]) -> 
   """view/open_product за 30 дней по всем кандидатам одним запросом."""
   if not product_ids:
     return {}
-  since = (db.info.get('recommendation_as_of') or datetime.now(timezone.utc)) - timedelta(days=30)
+  until = db.info.get('recommendation_as_of') or datetime.now(timezone.utc)
+  since = until - timedelta(days=30)
   rows = db.execute(
     select(RecommendationEventV2.product_id, func.count())
     .where(
       RecommendationEventV2.user_id == user_id,
       RecommendationEventV2.product_id.in_(product_ids),
       RecommendationEventV2.event_type.in_(["view", "open_product"]),
-      RecommendationEventV2.created_at >= since,
+      RecommendationEventV2.created_at.between(since, until),
     )
     .group_by(RecommendationEventV2.product_id)
   ).all()
@@ -118,14 +121,15 @@ def _batch_seen_counts(db: Session, *, user_id: str, product_ids: list[str]) -> 
 
 def _batch_saved_categories(db: Session, *, user_id: str) -> set[str]:
   """Категории сохранённых товаров за 90 дней — один запрос на ленту."""
-  since = (db.info.get('recommendation_as_of') or datetime.now(timezone.utc)) - timedelta(days=90)
+  until = db.info.get('recommendation_as_of') or datetime.now(timezone.utc)
+  since = until - timedelta(days=90)
   rows = db.execute(
     select(Product.category, Product.category_name)
     .join(RecommendationEventV2, RecommendationEventV2.product_id == Product.id)
     .where(
       RecommendationEventV2.user_id == user_id,
       RecommendationEventV2.event_type == "save",
-      RecommendationEventV2.created_at >= since,
+      RecommendationEventV2.created_at.between(since, until),
     )
     .limit(200)
   ).all()
@@ -154,13 +158,14 @@ def _batch_popularity(db: Session, *, product_ids: list[str]) -> dict[str, float
   """Популярность 0..10 по позитивным событиям всех пользователей за 60 дней."""
   if not product_ids:
     return {}
-  since = (db.info.get('recommendation_as_of') or datetime.now(timezone.utc)) - timedelta(days=60)
+  until = db.info.get('recommendation_as_of') or datetime.now(timezone.utc)
+  since = until - timedelta(days=60)
   rows = db.execute(
     select(RecommendationEventV2.product_id, func.count())
     .where(
       RecommendationEventV2.product_id.in_(product_ids),
       RecommendationEventV2.event_type.in_(list(_POPULARITY_EVENTS)),
-      RecommendationEventV2.created_at >= since,
+      RecommendationEventV2.created_at.between(since, until),
     )
     .group_by(RecommendationEventV2.product_id)
   ).all()

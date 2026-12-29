@@ -18,6 +18,7 @@ class _GenderApi extends FakeApi {
     required String shoeSize,
     required List<String> styles,
     required String priceSegment,
+    Map<String, double?>? bodyMeasurements,
     int? height,
   }) async => chosen.add(genderTarget);
 

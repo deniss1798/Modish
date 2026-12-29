@@ -7,6 +7,7 @@ query scope and live identity-map values; never cap the candidate catalogue.
 from functools import lru_cache
 
 from ...models import Product
+from ..shop_sizes import shop_tokens
 from ..fit_size_profile import SLOT_CATEGORIES, requested_size_for_product
 from .size_resolver import _flat_sizes_may_match, may_match_flat_size, resolve_size
 from ..recommendation_budget import check_ranking_budget
@@ -30,6 +31,7 @@ def _confirmed_size_choices(fit):
         if not all(item is None or isinstance(item, str) for item in (value, system)):
             return None
         choices.append((value, system))
+    choices.extend((value, 'SHOP') for value in shop_tokens(fit))
     return tuple(choices)
 
 
@@ -38,7 +40,9 @@ def _requested_tokens(choices):
     # Omitting category is deliberately more permissive for waist sizes. This
     # probe can reject only a token absent from every confirmed personal slot.
     resolved = (resolve_size(value, size_system=system) for value, system in choices)
-    return tuple(sorted({size.normalized_size for size in resolved if size.known}))
+    tokens = {size.normalized_size for size in resolved if size.known}
+    tokens.update(value for value, system in choices if system == 'SHOP')
+    return tuple(sorted(tokens))
 
 
 @lru_cache(maxsize=4096)
@@ -73,7 +77,7 @@ def iter_size_candidates(db, query, fit, *, batch_size=200, diagnostics=None):
 
     projection = query.with_only_columns(Product.id, Product.title,
         Product.category, Product.category_name, Product.subcategory,
-        Product.available_sizes, maintain_column_froms=True)
+        Product.source, Product.brand, Product.external_id, Product.available_sizes, maintain_column_froms=True)
     # Plain JSON lists can change in place without SQLAlchemy marking dirty.
     # Use the live loaded object for the same predicate as a full ORM read.
     loaded = {value.id: value for value in db.identity_map.values()

@@ -111,7 +111,7 @@ def load_behavior_profile(db, *, user_id, as_of=None):
         RecommendationEventV2.event_type, RecommendationEventV2.meta_json, RecommendationEventV2.created_at)
         .join(Product, Product.id == RecommendationEventV2.product_id)
         .where(RecommendationEventV2.user_id == user_id,
-            RecommendationEventV2.created_at >= now-timedelta(days=90),
+            RecommendationEventV2.created_at.between(now-timedelta(days=90), now),
             RecommendationEventV2.event_type.in_(EXPOSURE_EVENTS))
         .order_by(RecommendationEventV2.created_at.desc())
         .execution_options(yield_per=500))

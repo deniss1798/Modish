@@ -9,6 +9,7 @@ import 'app_regressions_test.dart' show FakeApi, product;
 import 'support/fixture_http.dart';
 
 class ActivationApi extends FakeApi {
+  Map<String, double?>? submittedMeasurements;
   int rated = 0;
   bool expensiveFirst = false;
   int deckCalls = 0;
@@ -27,8 +28,12 @@ class ActivationApi extends FakeApi {
     required String shoeSize,
     required List<String> styles,
     required String priceSegment,
+    Map<String, double?>? bodyMeasurements,
     int? height,
-  }) async {}
+  }) async {
+    submittedMeasurements = bodyMeasurements;
+  }
+
   @override
   Future<Map<String, dynamic>> styleSwipeDeck() async {
     deckCalls++;
@@ -99,6 +104,52 @@ class ActivationApi extends FakeApi {
 }
 
 void main() {
+  testWidgets(
+    'Measurements alone start swipes and survive returning to preferences',
+    (tester) async {
+      final api = ActivationApi();
+      final c = AppController(apiClient: api)
+        ..activationStatus = {
+          'measurement_sizing': true,
+          'height': 170,
+          'age_group': '25-34',
+          'style_preferences': ['casual', 'minimalism'],
+        };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: OnboardingV2Screen(controller: c)),
+        ),
+      );
+      for (final entry in {
+        'chest_cm': '92',
+        'waist_cm': '72',
+        'hips_cm': '100',
+        'foot_length_cm': '24,1',
+      }.entries) {
+        final field = find.byKey(ValueKey('measure-${entry.key}'));
+        await tester.ensureVisible(field);
+        await tester.enterText(field, entry.value);
+        await tester.pump();
+      }
+      await tester.drag(find.byType(ListView).first, const Offset(0, -1800));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Подобрать женские образы'));
+      await tester.pumpAndSettle();
+      expect(api.submittedMeasurements, {
+        'chest_cm': 92,
+        'waist_cm': 72,
+        'hips_cm': 100,
+        'foot_length_cm': 24.1,
+      });
+      expect(api.deckCalls, 1);
+      c.editActivationPreferences();
+      await tester.pumpAndSettle();
+      expect(find.text('24,1'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      c.dispose();
+    },
+  );
+
   test('Undo on calibration restores server progress and card', () async {
     final api = ActivationApi();
     final controller = AppController(apiClient: api)..onboardingV2SubStep = 1;

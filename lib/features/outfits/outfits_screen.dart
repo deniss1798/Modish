@@ -9,42 +9,15 @@ import 'outfit_collage.dart';
 import 'shoe_action.dart';
 import 'shoe_styling.dart';
 import '../products/models.dart' as prod;
+import '../shopping/shopping_task_screen.dart';
 import 'outfit_detail_screen.dart';
 import 'outfit_presentation.dart';
 
 enum _OutfitScenario { all, daily, office, evening }
 
 class OutfitsScreen extends StatefulWidget {
-  const OutfitsScreen({
-    super.key,
-    required this.controller,
-    this.initialScenario,
-  });
+  const OutfitsScreen({super.key, required this.controller});
   final AppController controller;
-  final String? initialScenario;
-
-  // Older servers can only compose a verified clothing base via /outfits.
-  static void openScenario(
-    BuildContext context,
-    AppController controller,
-    String scenario,
-  ) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(
-            title: const Text('Для вас', style: AppTextStyles.sectionTitle),
-          ),
-          body: SafeArea(
-            child: OutfitsScreen(
-              controller: controller,
-              initialScenario: scenario,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 
   @override
   State<OutfitsScreen> createState() => _OutfitsScreenState();
@@ -57,18 +30,6 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
   void initState() {
     super.initState();
     widget.controller.addListener(_onCtrl);
-    final scenario = widget.initialScenario;
-    if (scenario != null) {
-      _scenario = _OutfitScenario.values.byName(scenario);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            widget.controller.isLoading ||
-            widget.controller.outfits.any(_matches)) {
-          return;
-        }
-        _generate();
-      });
-    }
   }
 
   @override
@@ -92,6 +53,19 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
     return dir == _apiScenario;
   }
 
+  void _selectScenario(_OutfitScenario scenario) {
+    setState(() => _scenario = scenario);
+    final c = widget.controller;
+    // Older servers compose a clothing base only via the outfits endpoint.
+    if (scenario != _OutfitScenario.all &&
+        c.supportsStylist &&
+        !c.supportsIntentClothingBase &&
+        !c.isLoading &&
+        !c.outfits.any(_matches)) {
+      _generate();
+    }
+  }
+
   Future<void> _generate() async {
     final scenario = _apiScenario ?? 'all';
     final n = await widget.controller.generateOutfitsV2(
@@ -106,8 +80,7 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
     }
     // The empty card already explains the result; repeating it over the
     // bottom navigation obscures actions without adding any information.
-    if (widget.initialScenario != null ||
-        (n == 0 && widget.controller.outfits.where(_matches).isEmpty)) {
+    if (n == 0 && !widget.controller.outfits.any(_matches)) {
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
@@ -157,6 +130,22 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
             ],
           ),
         ),
+        if (c.supportsShoppingIntent)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+            child: OutlinedButton(
+              key: const ValueKey('open-shopping-intent'),
+              onPressed: () => ShoppingTaskScreen.start(context, c),
+              child: const Row(
+                children: [
+                  Icon(Icons.auto_awesome_outlined, size: 20),
+                  SizedBox(width: 12),
+                  Expanded(child: Text('Подобрать со стилистом')),
+                  Icon(Icons.chevron_right_rounded, size: 20),
+                ],
+              ),
+            ),
+          ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -171,7 +160,7 @@ class _OutfitsScreenState extends State<OutfitsScreen> {
                 ModishChip(
                   label: chip.$1,
                   selected: _scenario == chip.$2,
-                  onTap: () => setState(() => _scenario = chip.$2),
+                  onTap: () => _selectScenario(chip.$2),
                 ),
             ],
           ),

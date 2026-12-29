@@ -539,8 +539,12 @@ void main() {
         controller.productFeed.map((card) => card.product.id),
         isNot(contains(_unknownShoe)),
       );
-      if (controller.supportsStylist) {
-        await capture('home');
+      expect(find.byTooltip('Сохранить').hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('open-shopping-intent')), findsNothing);
+      if (controller.supportsStylist && controller.supportsIntentClothingBase) {
+        await _nav(tester, 'Образы');
+        await capture('outfits');
+        await _tap(tester, find.byKey(const ValueKey('open-shopping-intent')));
         final task = controller.shoppingTask;
         watch.reset();
         await _tap(tester, find.widgetWithText(ActionChip, 'На каждый день'));
@@ -632,17 +636,13 @@ void main() {
         await _wait(
           tester,
           () => find
-              .byKey(const PageStorageKey('stylist-home'))
+              .byKey(const ValueKey('open-shopping-intent'))
+              .hitTestable()
               .evaluate()
               .isNotEmpty,
-          'return to stylist',
+          'return to outfits',
         );
-        await tester.scrollUntilVisible(
-          find.text('Перейти к свайпам'),
-          180,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await _tap(tester, find.text('Перейти к свайпам'));
+        await _nav(tester, 'Лента');
         await _wait(
           tester,
           () => find.byTooltip('Сохранить').evaluate().isNotEmpty,
@@ -694,12 +694,6 @@ void main() {
       expect(controller.personalFeedEmptyMessage, isNull);
       expect(controller.feedMaxPrice, isNull);
       await _tap(tester, find.byTooltip('Поиск'));
-      final request = find.byKey(const ValueKey('shopping-request'));
-      expect(tester.widget<TextField>(request).controller!.text, isEmpty);
-      await tester.enterText(request, 'Рубашка');
-      await _hideKeyboard(tester);
-      watch.reset();
-      await _tap(tester, find.text('Поиск по каталогу'));
       expect(find.byType(SearchScreen), findsOneWidget);
       final catalogueQuery = find.descendant(
         of: find.byType(SearchScreen),
@@ -707,8 +701,11 @@ void main() {
       );
       expect(
         tester.widget<TextField>(catalogueQuery).controller!.text,
-        'Рубашка',
+        isEmpty,
       );
+      watch.reset();
+      await tester.enterText(catalogueQuery, 'Рубашка');
+      await _hideKeyboard(tester);
       await _wait(
         tester,
         () =>
@@ -731,8 +728,10 @@ void main() {
         'searched product detail',
       );
       await _back(tester);
-      await _back(tester);
-      expect(tester.widget<TextField>(request).controller!.text, 'Рубашка');
+      expect(
+        tester.widget<TextField>(catalogueQuery).controller!.text,
+        'Рубашка',
+      );
       await _back(tester);
       await _nav(tester, 'Профиль');
       await _scrollToHitTarget(

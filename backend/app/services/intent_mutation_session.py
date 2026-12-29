@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from ..models import FitProfile, Outfit, Product, ShoppingIntent, StyleProfile, TasteProfile, User, UserTasteFeature
 from ..schemas.product_event import EventRequest
-from ..schemas.api_product import product_to_api
+from ..schemas.api_product import personal_product_to_api
 from ..schemas.shopping_intent import IntentSpec
 from . import shopping_intent_service as service
 from .activation_service import require_warm_feed
@@ -344,7 +344,7 @@ def _publish(sessions, user_id, proposal):
                 product = catalogue.products.get(row.product_id)
                 if product is None or intent_product_problem(product, fit, spec):
                     raise RecommendationSnapshotChanged()
-                products.append({'product': product_to_api(product), 'reasons': list(row.reasons)})
+                products.append({'product': personal_product_to_api(product, fit), 'reasons': list(row.reasons)})
             for items in proposal.outfits:
                 group = {slot: catalogue.products.get(product_id) for slot, product_id in items}
                 if any(product is None for product in group.values()) or outfit_problem(group, fit, spec):

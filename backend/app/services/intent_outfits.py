@@ -8,7 +8,7 @@ from sqlalchemy import select, func
 from ..models import Product
 from ..money import as_rubles, json_rubles
 from ..catalog_normalize import normalize_category
-from ..schemas.api_product import product_to_api
+from ..schemas.api_product import personal_product_to_api
 from .catalog.stock_freshness import available_product_conditions
 from .catalog.size_resolver import may_match_flat_size
 from .fit_size_profile import requested_size_for_product
@@ -81,11 +81,16 @@ def outfit_problem(products, fit, spec):
 def serialize_outfit(products, fit, spec, *, intent_id, version):
     from .catalog.size_resolver import resolve_size, resolve_product_sizes
     from .personal_size_gate import evaluate_personal_size
+    from .measurement_sizes import estimate_reason
     size_matches = {}
+    shop_labels = {}
     for slot, product in products.items():
         if not evaluate_personal_size(product, fit).eligible:
             continue
         requested, system = requested_size_for_product(fit, product)
+        if system == 'SHOP' or estimate_reason(fit, product):
+            shop_labels[slot] = requested
+            continue
         wanted = resolve_size(requested, size_system=system,
             category=product.category or product.category_name or '')
         if not wanted.known:
@@ -101,10 +106,15 @@ def serialize_outfit(products, fit, spec, *, intent_id, version):
     maximum = min(fit.budget_max, spec.budget_max or fit.budget_max)
     confirmed = bool(products) and len(size_matches) == len(products)
     size_reason = 'Размеры указаны в наличии. ' if confirmed else ''
+    if any(estimate_reason(fit, p) for p in products.values()):
+        size_reason = 'Подбор по меркам приблизительный. '
+    elif shop_labels:
+        size_reason = 'Учтены выбранные маркировки магазинов. '
     subject = 'Весь комплект' if 'shoes' in items else 'Основа образа'
     return {'id': str(uuid5(NAMESPACE_URL, key)), 'items': items, **outfit_completeness(items),
-        'products': {slot: product_to_api(p) for slot, p in products.items()},
+        'products': {slot: personal_product_to_api(p, fit) for slot, p in products.items()},
         'size_matches': size_matches,
+        **({'shop_size_labels': shop_labels} if shop_labels else {}),
         'total_price': json_rubles(sum((as_rubles(p.price) for p in products.values()), as_rubles(0))), 'style_direction': spec.occasion or 'daily',
         'reason': f'{size_reason}{subject} — до {maximum:,} ₽.'.replace(',', ' '),
         'confidence': {'fit': 'confirmed' if confirmed else 'unknown',
@@ -144,7 +154,7 @@ def build_intent_outfits(db, user, spec, *, intent_id, version, locked=None, exc
     loaded = {item.id: item for item in db.identity_map.values() if isinstance(item, Product)}
     role_ids = {}
     for row in db.execute(select(Product.id, Product.title, Product.category,
-            Product.category_name, Product.subcategory, Product.available_sizes).where(*conditions)
+            Product.category_name, Product.subcategory, Product.source, Product.brand, Product.external_id, Product.available_sizes).where(*conditions)
             .order_by(Product.id).execution_options(yield_per=500)):
         check_ranking_budget(db)
         slot = product_role(row)

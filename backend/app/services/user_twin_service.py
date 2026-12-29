@@ -289,6 +289,18 @@ class TasteFeatureSnapshot:
 class UserTwinPreview:
   features: tuple[TasteFeatureSnapshot, ...]
   touched: tuple[tuple[str, str], ...]
+  signals: tuple[tuple[str, str, float], ...]
+
+
+def _feature_signals(product, event_type, meta):
+  event_type = normalize_event_type(event_type)
+  signal = user_twin_event_signal(event_type)
+  targets = _targets_for_event(event_type, meta)
+  if not targets or not signal:
+    return ()
+  features = product_taste_features(product)
+  return tuple(sorted((kind, value, signal * _target_multiplier(event_type, meta, kind))
+    for kind in targets if kind in TASTE_FEATURE_TYPES for value in features.get(kind, set())))
 
 
 def preview_user_twin_features(rows, *, user_id, product, event_type, meta=None, occurred_at):
@@ -300,12 +312,8 @@ def preview_user_twin_features(rows, *, user_id, product, event_type, meta=None,
       raise ValueError('Feature preview owner mismatch')
     existing[(row.feature_type, row.feature_value)] = SimpleNamespace(
       **{name: getattr(row, name) for name in names})
-  event_type = normalize_event_type(event_type)
-  signal, targets = user_twin_event_signal(event_type), _targets_for_event(event_type, meta)
-  features = product_taste_features(product) if targets and signal else {}
-  keys = sorted((kind, value) for kind in targets if kind in TASTE_FEATURE_TYPES
-    for value in features.get(kind, set())) if signal else []
-  for feature_type, feature_value in keys:
+  signals = _feature_signals(product, event_type, meta)
+  for feature_type, feature_value, delta in signals:
     row = existing.get((feature_type, feature_value))
     if row is None:
       row = SimpleNamespace(id=None, user_id=user_id, feature_type=feature_type,
@@ -313,9 +321,9 @@ def preview_user_twin_features(rows, *, user_id, product, event_type, meta=None,
         positive_count=0, negative_count=0, last_positive_at=None, last_negative_at=None,
         last_signal_at=None, last_decay_at=None, created_at=occurred_at, updated_at=occurred_at)
       existing[(feature_type, feature_value)] = row
-    _apply_signal(row, signal=signal * _target_multiplier(event_type, meta, feature_type), as_of=occurred_at)
+    _apply_signal(row, signal=delta, as_of=occurred_at)
   return UserTwinPreview(tuple(TasteFeatureSnapshot(**{name: getattr(row, name) for name in names})
-    for _, row in sorted(existing.items())), tuple(keys))
+    for _, row in sorted(existing.items())), tuple((kind, value) for kind, value, _ in signals), signals)
 
 
 def apply_event_to_user_twin(
@@ -330,15 +338,8 @@ def apply_event_to_user_twin(
   view_signals=None,
 ) -> list[UserTasteFeature]:
   occurred_at = occurred_at or _now()
-  event_type = normalize_event_type(event_type)
-  signal = user_twin_event_signal(event_type)
-  targets = _targets_for_event(event_type, meta)
-  if not targets or signal == 0:
-    return []
-
-  features = product_taste_features(product)
-  keys = sorted((kind, value) for kind in targets if kind in TASTE_FEATURE_TYPES
-                for value in features.get(kind, set()))
+  signals = _feature_signals(product, event_type, meta)
+  keys = [(kind, value) for kind, value, _ in signals]
   if not keys:
     return []
   # Serialize all writers for this account, including callers outside the API.
@@ -352,9 +353,7 @@ def apply_event_to_user_twin(
     from .reaction_undo import capture_features
     capture_features(undo_checkpoint, keys, existing)
   touched: list[UserTasteFeature] = []
-  for feature_type, feature_value in keys:
-    multiplier = _target_multiplier(event_type, meta, feature_type)
-    feature_signal = signal * multiplier
+  for feature_type, feature_value, feature_signal in signals:
     if view_signals is not None:
       view_signals.append([feature_type, feature_value, feature_signal])
     row = existing.get((feature_type, feature_value))

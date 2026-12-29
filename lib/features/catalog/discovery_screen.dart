@@ -38,6 +38,15 @@ class DiscoveryScreen extends StatefulWidget {
 class _DiscoveryScreenState extends State<DiscoveryScreen> {
   late final TextEditingController _query;
   late String _category;
+  bool _supportsLabels = false;
+  String? _merchantSize;
+  String? _source;
+  static const _shops = {
+    'shoppinglive': 'Shopping Live',
+    'serginnetti': 'Serginnetti',
+    'baon': 'BAON',
+    'postmeridiem': 'Post Meridiem',
+  };
   late ShoeStyle _style;
   String? _bookmarkedId;
   String? _legacyId;
@@ -236,6 +245,98 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
     _debounce = Timer(const Duration(milliseconds: 450), _load);
   }
 
+  Future<void> _filters() async {
+    final session = _sessionEpoch;
+    final form = GlobalKey<FormState>();
+    String? size = _merchantSize;
+    String? source = _source;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Фильтры каталога'),
+        scrollable: true,
+        content: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: source ?? '',
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Магазин'),
+                items: [
+                  const DropdownMenuItem(
+                    value: '',
+                    child: Text('Все магазины'),
+                  ),
+                  for (final shop in _shops.entries)
+                    DropdownMenuItem(value: shop.key, child: Text(shop.value)),
+                ],
+                onChanged: (value) => source = value == '' ? null : value,
+              ),
+              if (_supportsLabels) ...[
+                const SizedBox(height: 16),
+                TextFormField(
+                  key: const ValueKey('merchant-size'),
+                  initialValue: size?.replaceAll('.', ','),
+                  decoration: const InputDecoration(
+                    labelText: 'Размер магазина',
+                    hintText: '48, 38,5 или XL',
+                  ),
+                  validator: (value) {
+                    final label = (value ?? '').trim().toUpperCase().replaceAll(
+                      ',',
+                      '.',
+                    );
+                    if (label.isNotEmpty &&
+                        !RegExp(
+                          r'^([0-9]{1,2}(\.5)?|XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL)$',
+                        ).hasMatch(label)) {
+                      return 'Например, 48, 38,5 или XL';
+                    }
+                    size = label.isEmpty ? null : label;
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Ищем по маркировке на товаре. Сверьте её с таблицей магазина.',
+                  style: AppTextStyles.bodyMuted,
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              size = null;
+              source = null;
+              Navigator.pop(context, true);
+            },
+            child: const Text('Сбросить'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) Navigator.pop(context, true);
+            },
+            child: const Text('Применить'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        accepted != true ||
+        !_hasCurrentConsent ||
+        session != _sessionEpoch) {
+      return;
+    }
+    _debounce?.cancel();
+    _source = source;
+    _merchantSize = size;
+    _load();
+  }
+
   void _categoryChanged(String category) {
     if (!mounted || !_hasCurrentConsent || _category == category) return;
     _debounce?.cancel();
@@ -270,6 +371,8 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
       final selection = widget.shoeSelection;
       final style = _style;
       final data = await widget.controller.api.catalogueDiscovery(
+        merchantSize: selection == null ? _merchantSize : null,
+        source: selection == null ? _source : null,
         category: selection == null ? _category : 'shoes',
         query: selection == null
             ? _query.text.trim()
@@ -284,6 +387,9 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
           request != _request ||
           session != widget.controller.navigationSessionEpoch) {
         return;
+      }
+      if (_merchantSize != null && data['merchant_size'] != _merchantSize) {
+        throw const FormatException('Unsupported size filter');
       }
       if (data['mode'] != 'catalogue_discovery' ||
           data['personalized'] != false ||
@@ -352,6 +458,7 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
         }
       }
       setState(() {
+        _supportsLabels = data.containsKey('merchant_size');
         if (!more) _pairMissing = missing;
         _products = merged;
         _cursor = hasMore ? nextCursor : null;
@@ -598,21 +705,37 @@ class _DiscoveryScreenState extends State<DiscoveryScreen> {
                                 Wrap(
                                   spacing: 8,
                                   runSpacing: 8,
-                                  children: _categories.entries
-                                      .map(
-                                        (entry) => ChoiceChip(
-                                          key: ValueKey(
-                                            'catalogue-category-${entry.key}',
-                                          ),
-                                          label: Text(entry.value),
-                                          selected: _category == entry.key,
-                                          onSelected: _sessionChanged
-                                              ? null
-                                              : (_) =>
-                                                    _categoryChanged(entry.key),
+                                  children: [
+                                    ActionChip(
+                                      key: const ValueKey('catalogue-filters'),
+                                      avatar: const Icon(Icons.tune, size: 18),
+                                      label: Text(
+                                        [
+                                          _shops[_source] ?? 'Все магазины',
+                                          if (_merchantSize != null)
+                                            _merchantSize!.replaceAll('.', ',')
+                                          else if (_supportsLabels)
+                                            'Размер',
+                                        ].join(' · '),
+                                      ),
+                                      onPressed: _sessionChanged
+                                          ? null
+                                          : _filters,
+                                    ),
+                                    ..._categories.entries.map(
+                                      (entry) => ChoiceChip(
+                                        key: ValueKey(
+                                          'catalogue-category-${entry.key}',
                                         ),
-                                      )
-                                      .toList(),
+                                        label: Text(entry.value),
+                                        selected: _category == entry.key,
+                                        onSelected: _sessionChanged
+                                            ? null
+                                            : (_) =>
+                                                  _categoryChanged(entry.key),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),

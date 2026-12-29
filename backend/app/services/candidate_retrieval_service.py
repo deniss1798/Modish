@@ -185,7 +185,8 @@ def _fit_budget_condition(fit: FitProfile | None):
 
 def _fit_size_condition(fit: FitProfile | None):
   from .fit_size_profile import size_profile_to_api
-  values = set()
+  from .shop_sizes import shop_tokens
+  values = {label for token in shop_tokens(fit) for label in (token, token.replace('.', ','))}
   for choice in size_profile_to_api(fit)['sizes'].values():
     if choice.get('state') != 'confirmed':
       continue
@@ -251,7 +252,8 @@ def retrieve_candidates(
   if fit is None or fit.gender_target not in {"menswear", "womenswear", "unisex"}:
     return result
   from .fit_size_profile import size_profile_to_api
-  if not any(s.get('state') == 'confirmed' for s in size_profile_to_api(fit)['sizes'].values()):
+  from .measurement_sizes import covered_slots
+  if not covered_slots(fit) and not any(s.get('state') == 'confirmed' for s in size_profile_to_api(fit)['sizes'].values()):
     return result
   budget_cond = _fit_budget_condition(fit)
   if budget_cond is not None:

@@ -181,6 +181,12 @@ def embed_text(text: str, *, dim: int = EMBEDDING_DIM) -> list[float]:
   return _normalize_vector(vector)
 
 
+def valid_vector(vector, dim=EMBEDDING_DIM):
+  return (isinstance(vector, (list, tuple)) and len(vector) == dim
+          and all(type(value) in (float, int) and -1.00001 <= value <= 1.00001
+                  and math.isfinite(value) for value in vector))
+
+
 def cosine_similarity(left: list[float] | None, right: list[float] | None) -> float:
   if not left or not right or len(left) != len(right):
     return 0.0
@@ -252,10 +258,13 @@ class SqlAlchemyVectorStore:
     min_price: int = 500,
     min_score: float = 0.05,
   ) -> list[VectorSearchResult]:
+    if not valid_vector(query_embedding):
+      return []
     exclude = {str(pid).strip() for pid in (exclude_product_ids or set()) if str(pid).strip()}
     conds = [
       *fresh_stock_conditions(),
       ProductEmbedding.embedding_model == EMBEDDING_MODEL,
+      ProductEmbedding.embedding_dim == EMBEDDING_DIM,
       Product.is_active == 1,
       Product.is_available == 1,
       Product.is_deleted_from_feed == 0,
@@ -280,7 +289,7 @@ class SqlAlchemyVectorStore:
     ).all()
     scored = [
       VectorSearchResult(product_id=str(product_id), score=cosine_similarity(query_embedding, list(vector or [])))
-      for product_id, vector in rows
+      for product_id, vector in rows if valid_vector(vector)
     ]
     scored = [row for row in scored if row.score >= min_score]
     scored.sort(key=lambda row: row.score, reverse=True)
@@ -319,7 +328,8 @@ def ensure_product_embedding(
   row = db.execute(
     select(ProductEmbedding).where(ProductEmbedding.product_id == product.id)
   ).scalar_one_or_none()
-  if row and row.embedding_model == EMBEDDING_MODEL and row.text_hash == text_hash:
+  if (row and row.embedding_model == EMBEDDING_MODEL and row.text_hash == text_hash
+      and row.embedding_dim == EMBEDDING_DIM and valid_vector(row.embedding_json)):
     return row
   return vector_store.upsert_product_embedding(db, product=product, embedding=embed_text(text), text=text)
 
@@ -339,13 +349,14 @@ def build_user_taste_embedding(
   since_days: int = 365,
   max_events: int = 200,
 ) -> UserTasteEmbedding:
-  since = (db.info.get('recommendation_as_of') or _now()) - timedelta(days=max(1, int(since_days)))
+  until = db.info.get('recommendation_as_of') or _now()
+  since = until - timedelta(days=max(1, int(since_days)))
   rows = db.execute(
     select(RecommendationEventV2.product_id, RecommendationEventV2.event_type)
     .where(
       RecommendationEventV2.user_id == user_id,
       RecommendationEventV2.product_id.is_not(None),
-      RecommendationEventV2.created_at >= since,
+      RecommendationEventV2.created_at.between(since, until),
       RecommendationEventV2.event_type.in_(
         list(POSITIVE_EMBEDDING_EVENT_WEIGHTS) + list(NEGATIVE_EMBEDDING_EVENT_WEIGHTS)
       ),
@@ -370,6 +381,7 @@ def build_user_taste_embedding(
     row = cached.get(product_id)
     embeddings[product_id] = (list(row.embedding_json or [])
       if row and row.embedding_model == EMBEDDING_MODEL and row.text_hash == embedding_text_hash(text)
+      and row.embedding_dim == EMBEDDING_DIM and valid_vector(row.embedding_json)
       else embed_text(text))
 
   positive_vectors: list[tuple[list[float], float]] = []

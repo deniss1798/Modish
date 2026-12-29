@@ -142,6 +142,25 @@ class EmbeddingServiceTests(unittest.TestCase):
       self.db.execute(select(ProductEmbedding).where(ProductEmbedding.product_id == product.id)).scalar_one_or_none()
     )
 
+  def test_damaged_and_incompatible_cache_rows_do_not_enter_search(self):
+    from app.services.embedding_service import ensure_product_embedding
+    product = _product(title='Blue shirt')
+    self.db.add(product)
+    self.db.flush()
+    row = upsert_product_embedding(self.db, product)
+    query = list(row.embedding_json)
+    def search():
+      return DEFAULT_VECTOR_STORE.search_similar_products(self.db, query_embedding=query, limit=5)
+    row.embedding_dim = 500
+    self.db.flush()
+    self.assertFalse(search())
+    row.embedding_dim = len(query)
+    row.embedding_json = ['bad'] * len(query)
+    self.db.flush()
+    self.assertFalse(search())
+    ensure_product_embedding(self.db, product)
+    self.assertTrue(search())
+
   def test_user_taste_embedding_uses_positive_and_negative_events(self) -> None:
     liked = _product(title="Black oversized cotton sweatshirt")
     disliked = _product(title="Red formal satin dress", category="платья", style="formal")

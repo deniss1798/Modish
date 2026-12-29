@@ -20,7 +20,7 @@ from ..services.recommendation_revision import owner_mutation
 from ..services.outfit_policy import MAX_RECOMMENDED_OUTFITS, outfit_total_within_budget, is_clothing_base, outfit_completeness
 from .deps import auth_scheme, get_db, user_from_token
 from .serializers import outfit_to_api
-from ..schemas.api_product import product_to_api
+from ..schemas.api_product import product_to_api, personal_product_to_api
 
 router = APIRouter(tags=["outfits"])
 
@@ -73,7 +73,7 @@ def visible_outfits(db: Session, user: User, rows: list[Outfit], *, rules=None) 
     if any(sum(bool(product_identity_keys(p) & old) for p in slots.values()) > len(slots) - min(len(slots), 2 if old_scenario == scenario else 1) for old_scenario, old in previous_keys):
       continue
     previous_keys.append((scenario, keys))
-    item = outfit_to_api(row, {s: product_to_api(p) for s, p in slots.items()})
+    item = outfit_to_api(row, {s: personal_product_to_api(p, fit) for s, p in slots.items()})
     item["items"] = {s: p.id for s, p in slots.items()}
     item.update(outfit_completeness(slots))
     if row.id in ratings:

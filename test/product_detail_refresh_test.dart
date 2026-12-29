@@ -130,6 +130,65 @@ Future<void> _disposeDetail(
 }
 
 void main() {
+  testWidgets(
+    'A matching refresh keeps the estimated variant instead of the first',
+    (tester) async {
+      final api = _DetailApi();
+      final card = FeedCard.fromApi({
+        'product': {
+          ..._productFacts(),
+          'estimated_size': '50',
+          'size_notice': 'По вашим меркам ≈ 50',
+        },
+      });
+      final controller = await _showDetail(tester, api, card: card);
+      expect(find.text('По вашим меркам ≈ 50'), findsOneWidget);
+      final chip = find.widgetWithText(ChoiceChip, '50');
+      expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+      await _disposeDetail(tester, controller);
+    },
+  );
+
+  testWidgets('A calculated size warning expires with its variant', (
+    tester,
+  ) async {
+    const notice =
+        'Расчётный размер ≈ 56. Данные магазина неполные. '
+        'Уточните размер перед покупкой.';
+    final api = _DetailApi()
+      ..latest.addAll({
+        'gender_target': 'womenswear',
+        'brand': 'Serginnetti',
+        'available_sizes': ['56'],
+        'available_sizes_detailed': [
+          {'raw_size': '56', 'availability': 'available'},
+        ],
+        'size_original': '56',
+      });
+    final card = FeedCard.fromApi({
+      'product': {
+        ...api.latest,
+        'estimated_size': '56',
+        'size_basis': 'derived',
+        'size_notice': notice,
+      },
+    });
+    final controller = await _showDetail(tester, api, card: card);
+    expect(find.text(notice), findsOneWidget);
+    api.latest.addAll({
+      'available_sizes': ['54'],
+      'available_sizes_detailed': [
+        {'raw_size': '54', 'availability': 'available'},
+      ],
+      'size_original': '54',
+    });
+    await tester.tap(find.byTooltip('Обновить карточку'));
+    await tester.pumpAndSettle();
+    expect(find.text(notice), findsNothing);
+    expect(find.widgetWithText(ChoiceChip, '56'), findsNothing);
+    await _disposeDetail(tester, controller);
+  });
+
   testWidgets('A one-kopeck price refresh invalidates budget explanations', (
     tester,
   ) async {

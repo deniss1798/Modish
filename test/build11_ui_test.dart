@@ -36,6 +36,7 @@ class EditController extends AppController {
     required String clothingSize,
     String? shoeSize,
     Map<String, dynamic>? sizes,
+    Map<String, double?>? bodyMeasurements,
     required int budgetMin,
     required int budgetMax,
     List<String> interestCategories = const [],

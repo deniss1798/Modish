@@ -216,6 +216,7 @@ def feed(
   sizes: list[str] = Query(default=[]),
   colors: list[str] = Query(default=[]),
   exclude_ids: list[str] = Query(default=[], max_length=120),
+  with_impressions: bool = False,
   response: Response = None,
   db: Session = Depends(get_db),
   credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
@@ -231,7 +232,8 @@ def feed(
       response.headers['X-Modish-Feed-Empty'] = reason
 
   return _independent_feed_response(db, u, limit=limit, source=source, scenario=scenario,
-      filters=filters, exclude_ids=exclude_ids, on_empty=report_empty)
+      filters=filters, exclude_ids=exclude_ids, on_empty=report_empty,
+      **({"with_impressions": True} if with_impressions else {}))
 
 
 @router.get("/products/{product_id}")

@@ -11,6 +11,7 @@ from ..money import as_rubles, json_rubles
 from ..catalog_normalize import product_gender_from_model
 from ..services.catalog.affiliate_link_service import resolve_outbound_url
 from ..services.garment_roles import product_role
+from ..services.shop_sizes import numeric_offer_label
 from ..services.catalog.stock_freshness import availability_snapshot, stock_observation_problem
 
 # Человекочитаемые названия витрин (source code → подпись в приложении).
@@ -59,12 +60,38 @@ def shop_label_for_product(p: Product) -> str:
   return "Магазин"
 
 
+def personal_product_to_api(p: Product, fit) -> dict[str, Any]:
+  # Only private, revalidated recommendations receive an estimated label.
+  from ..services.measurement_sizes import measurement_label, estimate_reason, estimate_basis
+  from ..services.personal_size_gate import evaluate_personal_size
+  from ..catalog_normalize import normalize_size_token
+  item = product_to_api(p)
+  label = measurement_label(fit, p)
+  if label and item['is_available'] and evaluate_personal_size(p, fit).eligible:
+    raw = next((str(v) for v in item['available_sizes']
+                if normalize_size_token(str(v).replace(',', '.')) == label), None)
+    if raw:
+      item['estimated_size'] = raw
+      item['size_basis'] = estimate_basis(p, label)
+      item['size_notice'] = estimate_reason(fit, p) + {
+          'reference': '. Точной сетки модели нет. Сверьте размер перед покупкой.',
+          'derived': '. Данные магазина неполные. Уточните размер перед покупкой.',
+          'garment': '. На посадку влияют крой и эластичность ткани.',
+          'grouped': '. Магазин указывает одну мерку для двух размеров. Сверьте посадку.',
+          'waist_only': '. Уточните у магазина обхват бёдер.',
+      }.get(item['size_basis'], '. Сверьте посадку с таблицей бренда.')
+  return item
+
+
 def product_to_api(p: Product) -> dict[str, Any]:
   # Saved items and direct links remain accessible, but an old feed snapshot
   # cannot keep advertising availability after its observation expires.
   stock_problem = stock_observation_problem(p)
   availability = availability_snapshot(p)
+  label = numeric_offer_label(p) if availability.available else None
   return {
+    **({'size_notice': 'Маркировка магазина ' + label.replace('.', ',') +
+        '. Перед покупкой сверьте размер с таблицей бренда.'} if label else {}),
     "id": p.id,
     "external_id": p.external_id,
     "offer_id": p.external_id,
@@ -79,7 +106,8 @@ def product_to_api(p: Product) -> dict[str, Any]:
     "old_price": json_rubles(p.old_price) if p.old_price is not None else None,
     "discount_percent": _api_discount_percent(p),
     "currency": p.currency,
-    "availability_status": "unknown" if stock_problem else p.availability_status,
+    "availability_status": ("out_of_stock" if stock_problem == "out_of_stock" else
+                            "unknown" if stock_problem else p.availability_status),
     "availability_state": availability.state,
     "availability_confidence": availability.confidence,
     "image_url": p.image_url,

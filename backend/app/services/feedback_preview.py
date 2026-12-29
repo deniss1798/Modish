@@ -113,7 +113,9 @@ def preview_dislike(taste, feature_rows, product, *, user_id, meta=None, occurre
     projected.updated_at = occurred_at
     twin = preview_user_twin_features(feature_rows, user_id=user_id, product=product,
         event_type='dislike', meta=metadata, occurred_at=occurred_at)
+    metadata.pop('_twin_signals_v1', None)
     if twin.touched:
+        metadata['_twin_signals_v1'] = twin.signals
         projected.profile_version = int(projected.profile_version) + 1
     event = PreviewEvent(product.id, 'dislike', json.dumps(metadata, ensure_ascii=True,
         separators=(',', ':')), occurred_at, str(product.brand or ''), str(product.category or ''))

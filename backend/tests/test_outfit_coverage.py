@@ -252,6 +252,100 @@ class OutfitCoverageTests(unittest.TestCase):
                 self.assertIsNotNone(activation.completed_at)
                 self.assertEqual(len(activation.swipes_json), 15)
 
+    def test_measurements_only_through_first_swipes_and_outfits(self):
+        self.check_measured_outfits({'top': ('baon', 'BAON', 'L'), 'bottom': ('serginnetti', 'Serginnetti', '48'),
+            'shoes': ('shoppinglive', 'Ara', '38.5')}, 94, 76, 102, 24.5)
+
+    def test_shoppinglive_models_through_first_swipes_and_outfits(self):
+        self.check_measured_outfits({'top': ('shoppinglive', 'Monari', '44'),
+            'bottom': ('shoppinglive', 'Helena Vera', 'M'),
+            'shoes': ('shoppinglive', "Donna D'Oro", '38')}, 92, 72, 100, 24.1)
+
+    def test_article_measurements_through_first_swipes_and_outfits(self):
+        self.check_measured_outfits({'top': ('shoppinglive', 'Fabretti', '46'),
+            'bottom': ('shoppinglive', 'Lia Berti', '46'),
+            'shoes': ('shoppinglive', "Donna D'Oro", '38')}, 92, 72, 100, 24.1,
+            articles={'top': '217823', 'bottom': '182970', 'shoes': '194951'},
+            bases={'top': 'garment', 'bottom': 'grouped', 'shoes': 'insole'})
+
+    def check_measured_outfits(self, variants, chest, waist, hips, foot, articles=None, bases=None):
+        with self.catalogue(PROFILES[2]):
+            with self.sessions() as db:
+                for p in db.scalars(select(Product).where(Product.id.like('known-%'))):
+                    p.source, p.brand, label = variants[self.ledger[p.id]['slot']]
+                    if articles:
+                        suffix = ''.join(p.id.split('-')[1:]).zfill(3)
+                        p.external_id = articles[self.ledger[p.id]['slot']] + suffix
+                    elif p.brand == "Donna D'Oro":
+                        p.external_id = '200438' + p.id[-1].zfill(3)
+                    p.size_original = label
+                    p.available_sizes = [label]
+                    p.feed_raw_json = {'sizes': label, 'param_размер': label, 'available': 'true',
+                        **({'param_остаток': '3'} if p.source == 'shoppinglive' else {})}
+                db.commit()
+            prefs = {'gender_target': 'womenswear', 'age_group': '25-34', 'height': 170,
+                     'styles': ['casual', 'minimalism'], 'price_segment': 'mass',
+                     'body_measurements': {'chest_cm': chest, 'waist_cm': waist, 'hips_cm': hips, 'foot_length_cm': foot}}
+            self.request('POST', '/onboarding/preferences', json=prefs)
+            status = self.request('GET', '/onboarding/status')
+            self.assertEqual(status['body_measurements'], prefs['body_measurements'])
+            self.assertTrue(status['preferences_ready'])
+            cards = self.request('GET', '/onboarding/style-swipe')['products']
+            self.assertGreaterEqual(len(cards), 15)
+            for card in cards[:15]:
+                expected = {"Donna D'Oro": 'По стельке модели', 'Fabretti': 'По обмерам вещи',
+                            'Lia Berti': 'По сдвоенному размеру'}
+                self.assertIn(expected.get(card['brand'], 'По вашим меркам'), card['size_notice'])
+                self.request('POST', '/onboarding/style-swipe',
+                    json={'product_id': card['id'], 'reaction': 'like'})
+            wow, generated, intent = self.results()
+            for batch in (wow['outfits'], generated, intent['outfits']):
+                self.assertTrue(batch)
+                for outfit in batch:
+                    self.assertEqual(set(outfit['products']), set(variants))
+                    for slot, product in outfit['products'].items():
+                        self.assertEqual(product['available_sizes'], [variants[slot][-1]])
+                        self.assertEqual(product['estimated_size'], variants[slot][-1])
+                        default = 'insole' if product['brand'] == "Donna D'Oro" else 'brand'
+                        self.assertEqual(product['size_basis'], (bases or {}).get(slot, default))
+                        self.assertNotIn('body_measurements', product)
+            self.assertEqual(intent['outfits'][0]['confidence']['fit'], 'unknown')
+
+    def test_store_labels_through_swipes_wow_generate_and_intent(self):
+        with self.catalogue(PROFILES[2]):
+            labels = {'top': '46', 'bottom': '48', 'shoes': '38.5'}
+            with self.sessions() as db:
+                for p in db.scalars(select(Product).where(Product.id.like('known-%'))):
+                    slot = self.ledger[p.id]['slot']
+                    label = labels[slot]
+                    p.source = 'serginnetti' if slot == 'top' else 'shoppinglive'
+                    p.available_sizes = [label]
+                    p.size_original = label
+                    p.feed_raw_json = {'sizes': label, 'param_размер': label, 'available': 'true',
+                        **({'param_остаток': '3'} if p.source == 'shoppinglive' else {})}
+                db.commit()
+            self.request('POST', '/onboarding/preferences', json={
+                'gender_target': 'womenswear', 'age_group': '25-34', 'height': 170,
+                'clothing_size': 'M', 'clothing_size_system': 'LETTER',
+                'shoe_size': '38', 'shoe_size_system': 'EU',
+                'shop_sizes': {'serginnetti': {'top': '46'},
+                               'shoppinglive': {'bottom': '48', 'shoes': '38.5'}},
+                'styles': ['casual', 'minimalism'], 'price_segment': 'mass'})
+            cards = self.request('GET', '/onboarding/style-swipe')['products']
+            self.assertGreaterEqual(len(cards), 15)
+            for card in cards[:15]:
+                self.assertIn('size_notice', card)
+                self.request('POST', '/onboarding/style-swipe',
+                    json={'product_id': card['id'], 'reaction': 'like'})
+            wow, generated, intent = self.results()
+            for batch in (wow['outfits'], generated, intent['outfits']):
+                self.assertTrue(batch)
+                for outfit in batch:
+                    self.assertEqual(set(outfit['products']), set(labels))
+                    for slot, product in outfit['products'].items():
+                        self.assertEqual(product['available_sizes'], [labels[slot]])
+                        self.assertIn('size_notice', product)
+
     def test_journey_through_replacement_save_and_merchant_link(self):
         with self.catalogue(PROFILES[2]):
             self.warmup()

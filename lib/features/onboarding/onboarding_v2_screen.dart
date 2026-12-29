@@ -8,6 +8,7 @@ import '../../core/widgets/modish_widgets.dart';
 import '../../core/widgets/product_image.dart';
 import '../outfits/outfits_screen.dart';
 import '../catalog/discovery_screen.dart';
+import '../profile/body_measurements.dart';
 
 /// Preferences → real catalogue Style Swipe → verified Wow outfits.
 class OnboardingV2Screen extends StatefulWidget {
@@ -21,6 +22,7 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
   String? _age;
   String? _size;
   String? _shoe;
+  late MeasurementDraft _measurements;
   final _height = TextEditingController();
   String _budget = 'mass';
   String? _unavailableId;
@@ -47,6 +49,7 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
     super.initState();
     final c = widget.controller;
     final prefs = c.activationStatus;
+    _measurements = MeasurementDraft(prefs);
     _age = prefs['age_group'] as String?;
     _size = prefs['clothing_size'] as String?;
     _shoe = prefs['shoe_size'] as String?;
@@ -76,7 +79,13 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
   }
 
   void _onChange() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final c = widget.controller;
+    // Going back to the form must compare edits to the last saved values.
+    if (c.onboardingV2SubStep == 1) {
+      _measurements = MeasurementDraft(c.activationStatus);
+    }
+    setState(() {});
   }
 
   @override
@@ -123,7 +132,10 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
     initialValue: values.contains(selected) ? selected : null,
     decoration: InputDecoration(labelText: label),
     items: values
-        .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+        .map(
+          (s) =>
+              DropdownMenuItem(value: s, child: Text(s.replaceAll('.', ','))),
+        )
         .toList(),
     onChanged: widget.controller.isLoading ? null : onChanged,
   );
@@ -171,38 +183,52 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
         '45+',
       ], (v) => setState(() => _age = v)),
       const SizedBox(height: 16),
+      if (_measurements.enabled) ...[
+        MeasurementFields(
+          draft: _measurements,
+          onChanged: () => setState(() {}),
+          enabled: !c.isLoading,
+        ),
+        const SizedBox(height: 12),
+      ],
       LayoutBuilder(
         builder: (context, bounds) {
-          final clothing = _select('Одежда (буквы / RU)', _size, const [
-            'XXS',
-            'XS',
-            'S',
-            'M',
-            'L',
-            'XL',
-            'XXL',
-            'XXXL',
-            '40',
-            '42',
-            '44',
-            '46',
-            '48',
-            '50',
-            '52',
-            '54',
-            '56',
-          ], (v) => setState(() => _size = v));
-          final footwear = _select('Обувь (EU)', _shoe, const [
-            '34',
-            '35',
-            '36',
-            '37',
-            '38',
-            '39',
-            '40',
-            '41',
-            '42',
-          ], (v) => setState(() => _shoe = v));
+          final clothing = _select(
+            'Одежда (буквы / RU)',
+            _size,
+            (c.activationStatus['clothing_choices'] as List?)
+                    ?.whereType<String>()
+                    .toList() ??
+                const [
+                  'XXS',
+                  'XS',
+                  'S',
+                  'M',
+                  'L',
+                  'XL',
+                  'XXL',
+                  'XXXL',
+                  '40',
+                  '42',
+                  '44',
+                  '46',
+                  '48',
+                  '50',
+                  '52',
+                  '54',
+                  '56',
+                ],
+            (v) => setState(() => _size = v),
+          );
+          final footwear = _select(
+            'Обувь (EU)',
+            _shoe,
+            (c.activationStatus['shoe_choices'] as List?)
+                    ?.whereType<String>()
+                    .toList() ??
+                const ['34', '35', '36', '37', '38', '39', '40', '41', '42'],
+            (v) => setState(() => _shoe = v),
+          );
           // Both systems remain readable on narrow phones and large text.
           if (bounds.maxWidth < 380 ||
               MediaQuery.textScalerOf(context).scale(12) > 14) {
@@ -297,8 +323,9 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
         onPressed:
             c.isLoading ||
                 _age == null ||
-                _size == null ||
-                _shoe == null ||
+                !_measurements.valid ||
+                ((_size ?? '').isEmpty && !_measurements.clothing) ||
+                ((_shoe ?? '').isEmpty && !_measurements.footwear) ||
                 (int.tryParse(_height.text) ?? 0) < 50 ||
                 (int.tryParse(_height.text) ?? 0) > 250 ||
                 _styles.length < 2
@@ -306,10 +333,11 @@ class _OnboardingV2ScreenState extends State<OnboardingV2Screen> {
             : () => c.startStyleSwipe(
                 genderTarget: 'womenswear',
                 ageGroup: _age!,
-                clothingSize: _size!,
-                shoeSize: _shoe!,
+                clothingSize: _size ?? '',
+                shoeSize: _shoe ?? '',
                 styles: _styles.toList(),
                 priceSegment: _budget,
+                bodyMeasurements: _measurements.changes,
                 height: int.parse(_height.text),
               ),
       ),

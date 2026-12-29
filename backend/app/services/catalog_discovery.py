@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 
 from ..models import ActivationSession, FitProfile, Product, StyleProfile, UserProductState
 from ..schemas.api_product import product_to_api
@@ -142,19 +142,19 @@ def discovery_product_to_api(product):
       'size_notice': SIZE_NOTICE}
 
 
-def _shoe_variant_key(p):
+def _variant_key(p):
   # Sharing a photo, URL, group or vendor code alone is not evidence that
   # two offers describe the same colourway at the same price.
-  if (p.source != 'shoppinglive' or p.category != 'обувь' or not p.original_url
+  if (p.source not in {'shoppinglive', 'serginnetti'} or not p.original_url
       or not p.original_url.strip() or not p.brand.strip() or not p.title.strip()
       or not isinstance(p.colors, list) or not all(isinstance(c, str) for c in p.colors)):
     return None
   return (p.source_id, p.source, p.brand, p.title, p.original_url, p.image_url,
           p.price, p.currency, tuple(p.colors), p.color_original, p.gender_target,
-          p.category, p.group_id, p.vendor_code)
+          p.category, p.group_id, p.vendor_code, product_role(p))
 
 
-def _unverified_shoe_labels(p):
+def _unverified_labels(p):
   sizes = resolve_product_sizes(p)
   if not sizes or any(s.reason != 'size_system_unknown' or s.availability != 'available'
                       or not re.fullmatch(r'[0-9]{1,2}(?:[.,]5)?', s.raw_size) for s in sizes):
@@ -168,26 +168,26 @@ def _discovery_cards(db, products, scope, rules, now, hidden_keys):
   groups = {}
   images = set()
   for product, card in zip(products, cards):
-    key = _shoe_variant_key(product)
-    if key is not None and product_role(product) == 'shoes':
-      labels = _unverified_shoe_labels(product)
+    key = _variant_key(product)
+    if key is not None and product_role(product) in _ALLOWED_ROLES:
+      labels = _unverified_labels(product)
       if labels:
         groups[key] = (card, labels)
         images.add(product.image_url)
   if not groups:
     return cards
   # One lookup for a page (or detail), even when offers straddle page boundaries.
-  query = select(Product).where(Product.source == 'shoppinglive', Product.category == 'обувь',
+  query = select(Product).where(Product.source.in_(['shoppinglive', 'serginnetti']),
       Product.image_url.in_(images), *available_product_conditions(checked_at=now))
   with db.scalars(query.execution_options(yield_per=BATCH_SIZE)) as rows:
     for offer in rows:
-      group = groups.get(_shoe_variant_key(offer))
+      group = groups.get(_variant_key(offer))
       if group is None or group[0]['id'] == offer.id:
         continue
       if (not product_identity_keys(offer).isdisjoint(hidden_keys)
-          or not _allowed(offer, scope, rules, now, category='shoes')):
+          or not _allowed(offer, scope, rules, now)):
         continue
-      group[1].update(_unverified_shoe_labels(offer))
+      group[1].update(_unverified_labels(offer))
   for card, labels in groups.values():
     if len(labels) > 1:
       card['catalogue_size_labels'] = sorted(labels, key=lambda s: float(s.replace(',', '.')))
@@ -222,8 +222,22 @@ def _read_cursor(value, fingerprint):
     raise DiscoveryError('Страница каталога изменилась. Обновите каталог.') from error
 
 
-def catalogue_page(db, user, *, category=None, q=None, source=None,
+def _store_label(value):
+  return str(value or '').strip().upper().replace(',', '.')
+
+
+def _has_store_label(product, label):
+  # Compare only the literal merchant label, before model deduplication.
+  # Never infer the buyer's size system or use these matches for ranking.
+  return any(s.availability == 'available' and (s.known or s.reason == 'size_system_unknown')
+             and _store_label(s.raw_size) == label for s in resolve_product_sizes(product))
+
+
+def catalogue_page(db, user, *, category=None, q=None, source=None, merchant_size=None,
                    min_price=None, max_price=None, cursor=None, limit=20):
+  merchant_size = _store_label(merchant_size)
+  if merchant_size and not re.fullmatch(r'[0-9]{1,2}(?:\.5)?|XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL', merchant_size):
+    raise DiscoveryError('Укажите маркировку магазина, например 48, 38,5 или XL')
   if not 1 <= limit <= MAX_PAGE_SIZE:
     raise DiscoveryError('Размер страницы должен быть от 1 до 40')
   if min_price is not None and min_price < 0 or max_price is not None and max_price < 0:
@@ -244,12 +258,18 @@ def catalogue_page(db, user, *, category=None, q=None, source=None,
   now = datetime.now(timezone.utc)
   hidden = _hidden(db, user, now)
   fingerprint = _fingerprint(user, scope, category, q, source, minimum, maximum, hidden)
+  if merchant_size:
+    fingerprint = hashlib.sha256(f'{fingerprint}:{merchant_size}'.encode()).hexdigest()
   after = _read_cursor(cursor, fingerprint)
   query = select(Product).where(*available_product_conditions(checked_at=now),
       Product.gender_target.in_(_gender_targets(scope)),
       Product.price.between(minimum, maximum),
       func.upper(Product.currency).in_(['RUB', 'RUR']),
       func.lower(func.trim(Product.source)).not_in(EXCLUDED_SOURCES))
+  if merchant_size:
+    # Narrow the streamed candidates in SQL. Full evidence is checked below.
+    token = merchant_size.split('.')[0]
+    query = query.where(func.upper(cast(Product.available_sizes, String)).contains(token))
   if source:
     query = query.where(func.lower(func.trim(Product.source)) == source)
   if q:
@@ -271,6 +291,8 @@ def catalogue_page(db, user, *, category=None, q=None, source=None,
       if product.id in hidden or not _allowed(product, scope, rules, now,
           category=category, minimum=minimum, maximum=maximum):
         continue
+      if merchant_size and not _has_store_label(product, merchant_size):
+        continue
       keys = product_identity_keys(product)
       if keys & seen:
         continue
@@ -289,7 +311,7 @@ def catalogue_page(db, user, *, category=None, q=None, source=None,
   if not cursor_valid:
     raise DiscoveryError('Страница каталога изменилась. Обновите каталог.')
   cards = _discovery_cards(db, products, scope, rules, now, hidden_keys)
-  return {'products': cards, 'next_cursor': _cursor(last_id, fingerprint) if has_more else None,
+  return {'merchant_size': merchant_size, 'products': cards, 'next_cursor': _cursor(last_id, fingerprint) if has_more else None,
       'has_more': has_more, 'size_verification': 'not_verified',
       'mode': 'catalogue_discovery', 'personalized': False,
       'scope': {'gender_target': scope.gender_target, 'gender_basis': scope.gender_basis,

@@ -131,6 +131,7 @@ class _AuditApi extends FakeApi {
     String? category,
     String? query,
     String? source,
+    String? merchantSize,
     int? minPrice,
     int? maxPrice,
     String? cursor,
@@ -237,6 +238,7 @@ AppController _controller() {
     ..email = 'anna@example.test'
     ..stage = AppStage.home
     ..activationStatus = {
+      'measurement_sizing': true,
       'age_group': '25-34',
       'clothing_size': 'M',
       'shoe_size': '39',
@@ -246,10 +248,19 @@ AppController _controller() {
       'recommendation_features': [
         'context_v1',
         'shopping_intent_v1',
+        'stylist_v2',
+        'intent_clothing_base_v1',
         'catalogue_discovery_v1',
       ],
     }
     ..fitProfile = {
+      'measurement_sizing': true,
+      'body_measurements': {
+        'chest_cm': 92,
+        'waist_cm': 72,
+        'hips_cm': 100,
+        'foot_length_cm': 24.1,
+      },
       'gender_target': 'womenswear',
       'height': 170,
       'clothing_size': 'M',
@@ -274,7 +285,10 @@ AppController _controller() {
     }
     ..productFeed = [
       prod.FeedCard.fromApi({
-        'product': _product('shirt'),
+        'product': {
+          ..._product('shirt'),
+          'image_urls': ['https://ui-fixture.invalid/second.jpg'],
+        },
         'reasons': ['Размер M указан в наличии', 'Цена в вашем бюджете'],
       }),
     ]
@@ -711,10 +725,7 @@ List<_Case> _cases() => [
   _Case(
     'saved-full',
     (c) => HomeScreen(controller: c),
-    prepare: (c) {
-      c.tab = 2;
-      (c.activationStatus['recommendation_features'] as List).add('stylist_v2');
-    },
+    prepare: (c) => c.tab = 2,
     largeText: true,
   ),
   _Case(

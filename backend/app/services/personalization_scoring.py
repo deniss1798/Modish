@@ -36,6 +36,7 @@ class AffinityEvaluation:
     context_reasons: tuple[str, ...] = ()
     quality_reasons: tuple[str, ...] = ()
     exploration_reasons: tuple[str, ...] = ()
+    weights: tuple[tuple[str, float], ...] = ()
 
     @property
     def breakdown(self):
@@ -121,13 +122,16 @@ class AffinityScorer:
     def __init__(self, profile: StyleProfile, taste: TasteProfile, *,
                  taste_features: TasteFeatureMap | None = None,
                  context: ShoppingContext | None = None, fit=None, seen_counts=None,
-                 preferred_colors=(), preferred_styles=(), requested_categories=(), cache_size: int = 512):
+                 preferred_colors=(), preferred_styles=(), requested_categories=(), cache_size: int = 512,
+                 weight_provider=None, evidence=None):
         if cache_size < 1:
             raise ValueError('cache_size must be positive')
         self.profile = profile
         self.taste = taste
         self.taste_features = dict(taste_features or {})
         self.context = context
+        self.weight_provider = weight_provider
+        self.evidence = evidence
         self.confidence = profile_confidence(self.taste_features)
         self.preferred_colors = frozenset(preferred_colors)
         self.preferred_styles = frozenset(preferred_styles)
@@ -226,10 +230,23 @@ class AffinityScorer:
         exploration_reasons = ('Немного расширяет подборку',) if seen == 0 and exploration >= .55 else ()
         parts = {'taste_score': taste_score, 'fit_score': fit_score, 'context_score': contextual,
             'quality_score': quality_score, 'exploration_score': exploration}
-        score = _clamp(sum(FINAL_SCORE_WEIGHTS[name] * value for name, value in parts.items()))
+        weights = FINAL_SCORE_WEIGHTS
+        if self.weight_provider is not None:
+            from .mie_policy import normalize
+            available = set(parts)
+            if not (self.context or self.preferred_colors or self.preferred_styles or self.requested_categories):
+                available.remove('context_score')
+            if not ((silhouettes and (self._recommended_silhouettes or self._avoid_silhouettes))
+                    or (dna.get('fit') and self._avoid_fit)):
+                available.remove('fit_score')
+            if not (self.taste_features or self.profile.style_preferences or self.taste.liked_styles):
+                available.remove('taste_score')
+            completeness = sum(bool(product_features.get(d)) for d in ('brand', 'style', 'color', 'category')) / 4.
+            weights = normalize(self.weight_provider.weights(self.evidence, completeness), available)
+        score = _clamp(sum(weight * parts[name] for name, weight in weights.items()))
         result = AffinityEvaluation(score, taste_score, tuple(reasons), contextual,
             fit_score, quality_score, exploration, tuple(fit_reasons), tuple(context_reasons),
-            quality_reasons, exploration_reasons)
+            quality_reasons, exploration_reasons, tuple(weights.items()) if self.weight_provider else ())
         self._cache[product] = result
         if len(self._cache) > self.cache_size:
             self._cache.popitem(last=False)

@@ -1,7 +1,11 @@
 /// Numeric input follows the explicit RU (clothing) / EU (shoes) form labels.
 /// Other systems must be written as a prefix; no cross-system conversion occurs.
 Map<String, String>? sizeChoice(String text, {bool footwear = false}) {
-  var value = text.trim().toUpperCase().replaceAll(' ', '');
+  var value = text
+      .trim()
+      .toUpperCase()
+      .replaceAll(' ', '')
+      .replaceAll(',', '.');
   if (value.isEmpty) return null;
   String? system;
   final prefix = RegExp(r'^(RU|EU|US|UK)[:\-]?(.*)$').firstMatch(value);

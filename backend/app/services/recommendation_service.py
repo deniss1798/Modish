@@ -22,6 +22,8 @@ def _legacy_fields(outfit):
     products = outfit['products']
     scenario = outfit['style_direction']
     reasons = ['Размеры вещей указаны в наличии.', f"Стоимость комплекта: {outfit['total_price']} ₽."]
+    if any(p.get('size_notice') for p in products.values()):
+        reasons[0] = 'Сверьте размер и посадку с таблицей бренда.'
     items = {slot: product['title'] for slot, product in products.items()}
     product_ids = {slot: product['id'] for slot, product in products.items()}
     content = {

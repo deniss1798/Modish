@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from ..models import FitProfile, Product, ShoppingIntent, User
-from ..schemas.api_product import product_to_api
+from ..schemas.api_product import personal_product_to_api
 from ..schemas.shopping_intent import IntentSpec
 from . import shopping_intent_service as service
 from .activation_service import require_warm_feed
@@ -256,7 +256,7 @@ def _publish(sessions, user_id, proposal):
                         or intent_product_problem(product, fit, spec)):
                     raise RecommendationSnapshotChanged()
                 if spec.intent_type == 'single_item':
-                    products.append({'product': product_to_api(product), 'reasons': list(finalist.reasons)})
+                    products.append({'product': personal_product_to_api(product, fit), 'reasons': list(finalist.reasons)})
             outfits = []
             for items in proposal.outfits:
                 group = {slot: catalogue.products[pid] for slot, pid in items}

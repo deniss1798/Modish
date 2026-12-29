@@ -59,20 +59,28 @@ void main() {
       shoeSize: '38',
       styles: ['casual', 'minimalism'],
       priceSegment: 'mass',
+      bodyMeasurements: const {'chest_cm': 96},
       height: 168,
     );
     expect(adapter.data['clothing_size_system'], 'RU');
     expect(adapter.data['gender_target'], 'womenswear');
     expect(adapter.data['shoe_size_system'], 'EU');
     expect(adapter.data['height'], 168);
+    expect(adapter.data['body_measurements'], {'chest_cm': 96});
+    expect(adapter.data, isNot(contains('shop_sizes')));
     await api.fitProfilePatch(
       height: 170,
       genderTarget: 'womenswear',
       clothingSize: 'M',
       shoeSize: '39',
+      bodyMeasurements: const {'foot_length_cm': 24.5, 'hips_cm': null},
       budgetMin: 0,
       budgetMax: 10000,
     );
+    expect(adapter.data['body_measurements'], {
+      'foot_length_cm': 24.5,
+      'hips_cm': null,
+    });
     expect(adapter.data['clothing_size_system'], 'LETTER');
     expect(adapter.data['shoe_size_system'], 'EU');
     dio.close();
@@ -115,6 +123,7 @@ void main() {
       expect(adapter.uri!.path, '/feed');
       expect(adapter.uri!.queryParametersAll, {
         'limit': ['30'],
+        'with_impressions': ['true'],
         'min_price': ['500'],
         'max_price': ['20000'],
         'categories': ['tops', 'bottoms'],
@@ -124,6 +133,7 @@ void main() {
       await api.productFeed();
       expect(adapter.uri!.queryParametersAll, {
         'limit': ['30'],
+        'with_impressions': ['true'],
       });
       await api.productFeed(scenario: 'office');
       expect(adapter.uri!.queryParameters['scenario'], 'office');

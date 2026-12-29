@@ -16,6 +16,7 @@ from ..services.recommendation_config import (
   recommendation_algorithm_metadata,
 )
 from .ranking_metrics import (
+  average_precision_at_k,
   both_at_k,
   dislike_leakage_at_k,
   fit_pass_rate_at_k,
@@ -117,6 +118,7 @@ def evaluate_rankings(
   benchmark_cases = list(cases)
   k = max(1, int(k))
 
+  ap_values: list[float] = []
   precision_values: list[float] = []
   recall_values: list[float] = []
   hit_values: list[float] = []
@@ -134,6 +136,7 @@ def evaluate_rankings(
     positives = case.positive_product_ids
     both_positive = case.positive_product_ids & case.fit_positive_product_ids
 
+    ap_values.append(average_precision_at_k(ranked, positives, k))
     precision_values.append(precision_at_k(ranked, positives, k))
     recall_values.append(recall_at_k(ranked, positives, k))
     hit_values.append(hit_rate_at_k(ranked, positives, k))
@@ -155,6 +158,7 @@ def evaluate_rankings(
 
   config = dict(algorithm_config or recommendation_algorithm_metadata())
   metrics = {
+    f"MAP@{k}": _mean(ap_values),
     f"Precision@{k}": _mean(precision_values),
     f"Recall@{k}": _mean(recall_values),
     f"HitRate@{k}": _mean(hit_values),
@@ -289,6 +293,7 @@ def _ranking_v4_pipeline(
     source=source,
     scenario=scenario,
     max_to_score=max_to_score,
+    read_only=True,
   )
   return [item.product.id for item in items]
 

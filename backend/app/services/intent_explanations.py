@@ -15,7 +15,10 @@ def product_reasons(product, fit, spec, *, facts, taste_features=None, behavior=
     size, system = requested_size_for_product(fit, product)
     maximum = min(fit.budget_max, spec.budget_max or fit.budget_max)
     display_size = size if system in {'LETTER', 'WAIST'} else f'{system} {size}'
-    reasons = [f'Ваш размер {display_size}', f'Цена в пределах {maximum:,} ₽'.replace(',', ' ')]
+    from .measurement_sizes import estimate_reason
+    size_reason = estimate_reason(fit, product) or (f'Маркировка магазина {size.replace(".", ",")}' if system == 'SHOP'
+                   else f'Ваш размер {display_size}')
+    reasons = [size_reason, f'Цена в пределах {maximum:,} ₽'.replace(',', ' ')]
     if spec.colors or spec.excluded_colors:
         reasons.append('Цвет соответствует вашему запросу')
     # Construction preferences are shared canonical DNA facts. Unknown legacy

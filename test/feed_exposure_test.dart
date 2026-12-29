@@ -9,6 +9,7 @@ import 'app_regressions_test.dart' show FakeApi, product;
 
 class ViewApi extends FakeApi {
   final attempts = <String>[];
+  final metadata = <String, Map<String, dynamic>?>{};
   final accepted = <String>[];
   bool failViews = false;
   Completer<void>? pendingView;
@@ -20,6 +21,7 @@ class ViewApi extends FakeApi {
     String? outfitId,
     Map<String, dynamic>? meta,
   }) async {
+    metadata[eventType] = meta;
     if (eventType == 'view') {
       expect(meta?['surface'], 'feed');
       attempts.add(productId!);
@@ -32,6 +34,33 @@ class ViewApi extends FakeApi {
 }
 
 void main() {
+  testWidgets(
+    'View and action reference one delivery, older servers remain compatible',
+    (tester) async {
+      final api = ViewApi()
+        ..rows = [
+          {'product': product('linked'), 'impression_id': 'delivery-1'},
+          {'product': product('old')},
+        ];
+      final controller = AppController(apiClient: api);
+      await controller.refreshFeedFromUser();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: FeedScreen(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(api.metadata['view']?['impression_id'], 'delivery-1');
+      await tester.tap(find.byTooltip('Нравится'));
+      await tester.pumpAndSettle();
+      expect(api.metadata['like']?['impression_id'], 'delivery-1');
+      expect(api.metadata['view']?.containsKey('impression_id'), isFalse);
+      expect(api.accepted, ['linked', 'old']);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
+
   testWidgets('Failed visible-card view retries after returning to feed', (
     tester,
   ) async {
@@ -66,7 +95,7 @@ void main() {
     controller.setTab(0);
     await tester.pumpAndSettle();
     expect(api.accepted, ['first']);
-    expect(api.relatedCalls, 1);
+    expect(api.relatedCalls, 0);
     await tester.pumpWidget(const SizedBox());
     controller.dispose();
   });

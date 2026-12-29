@@ -1,11 +1,11 @@
 """Serialize and record one accepted feed delivery; caller owns commit."""
 from typing import Any
 
-from ..schemas.api_product import product_to_api
+from ..schemas.api_product import personal_product_to_api
 from .recommendation_config import recommendation_algorithm_metadata
 
 
-def serialize_feed_delivery(db, *, user_id, scored, source=None, scenario="daily"):
+def serialize_feed_delivery(db, *, user_id, scored, fit=None, source=None, scenario="daily", with_impressions=False):
   from .product_analytics_service import log_feed_impressions
 
   ranking_metadata: dict[str, dict[str, Any]] = {}
@@ -13,7 +13,12 @@ def serialize_feed_delivery(db, *, user_id, scored, source=None, scenario="daily
     ranking_metadata[s.product.id] = {
       **recommendation_algorithm_metadata(ranking_algorithm=s.ranking_algorithm, scenario=scenario),
       "algorithm_version": s.algorithm_version,
+      "experiment": list(getattr(s, "experiments", ())),
+      **({"final_score_weights": dict(s.weights)} if getattr(s, "weights", ()) else {}),
+      "selection_source": next((src for src in s.candidate_sources
+          if src in {"soft_exploration", "taste_match", "adjacent", "discovery"}), None),
       "rank": rank,
+      "reasons": list(s.reasons),
       "candidate_source": ",".join(s.candidate_sources),
       "candidate_sources": list(s.candidate_sources),
       "fit_score": s.breakdown.get("fit_score"),
@@ -23,7 +28,7 @@ def serialize_feed_delivery(db, *, user_id, scored, source=None, scenario="daily
       "exploration_score": s.breakdown.get("exploration_score"),
       "final_score": s.final_score,
     }
-  log_feed_impressions(
+  ids = log_feed_impressions(
     db,
     user_id=user_id,
     product_ids=[s.product.id for s in scored],
@@ -34,7 +39,8 @@ def serialize_feed_delivery(db, *, user_id, scored, source=None, scenario="daily
   for s in scored:
     out.append(
       {
-        "product": product_to_api(s.product),
+        "product": personal_product_to_api(s.product, fit),
+        **({"impression_id": ids[s.product.id]} if with_impressions and s.product.id in ids else {}),
         "final_score": s.final_score,
         "breakdown": s.breakdown,
         "candidate_sources": s.candidate_sources,

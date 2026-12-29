@@ -124,6 +124,8 @@ def may_match_flat_size(product, requested, *, requested_system=None) -> bool:
     """
     if not requested:
         return False
+    if requested_system == 'SHOP':
+        return _flat_sizes_may_match(product.available_sizes, requested)
     wanted = resolve_size(requested, size_system=requested_system,
         category=product.category or product.category_name or '')
     return wanted.known and _flat_sizes_may_match(product.available_sizes, wanted.normalized_size)

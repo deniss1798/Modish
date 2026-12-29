@@ -30,8 +30,22 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+def positive_shop_stock(product):
+    """A variant quantity takes precedence over a generic in-stock flag."""
+    if getattr(product, 'source', None) != 'shoppinglive':
+        return None
+    counts = []
+    for data in (getattr(product, 'raw_params_json', None), getattr(product, 'feed_raw_json', None)):
+        if isinstance(data, dict) and 'param_остаток' in data:
+            value = str(data['param_остаток']).strip()
+            counts.append(value.isascii() and value.isdecimal() and len(value) <= 12 and int(value) > 0)
+    return all(counts) if counts else None
+
+
 def stock_observation_problem(product, *, checked_at: datetime | None = None) -> str | None:
     observed = product.last_seen_in_feed_at
+    if positive_shop_stock(product) is False:
+        return 'out_of_stock'
     if observed is None:
         return "unknown_stock_observation_time"
     now = _utc(checked_at or datetime.now(timezone.utc))
@@ -69,13 +83,15 @@ def availability_snapshot(product, *, checked_at: datetime | None = None) -> Ava
     if not product.is_available:
         return result('unavailable', 'out_of_stock')
     problem = stock_observation_problem(product, checked_at=checked_at)
+    if problem == 'out_of_stock':
+        return result('unavailable', problem)
     if problem:
         return result('stale' if problem == 'stale_availability' else 'unknown', problem)
     return result('available')
 
 
 def available_product_conditions(*, checked_at: datetime | None = None) -> list:
-    """SQL equivalent of snapshot.available, to apply before any candidate cap."""
+    """Coarse SQL admission. Recheck variant quantities on the hydrated product."""
     return [Product.is_active == 1, Product.is_available == 1,
         Product.is_deleted_from_feed == 0,
         Product.availability_status.in_(['in_stock', 'available']),

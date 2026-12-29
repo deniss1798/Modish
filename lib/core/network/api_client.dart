@@ -701,7 +701,7 @@ class ApiClient {
 
     final response = await _dio.get(
       '/feed',
-      queryParameters: queryParameters,
+      queryParameters: {...queryParameters, 'with_impressions': true},
       options: Options(listFormat: ListFormat.multi),
     );
 
@@ -928,6 +928,7 @@ class ApiClient {
     String? category,
     String? query,
     String? source,
+    String? merchantSize,
     int? minPrice,
     int? maxPrice,
     String? cursor,
@@ -936,6 +937,7 @@ class ApiClient {
       '/catalog/discovery',
       queryParameters: {
         'limit': limit,
+        'merchant_size': ?merchantSize,
         if (category != null && category.trim().isNotEmpty)
           'category': category.trim(),
         if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
@@ -1031,6 +1033,7 @@ class ApiClient {
     required String shoeSize,
     required List<String> styles,
     required String priceSegment,
+    Map<String, double?>? bodyMeasurements,
     int? height,
   }) async {
     await _dio.post(
@@ -1040,13 +1043,15 @@ class ApiClient {
         'age_group': ageGroup,
         'clothing_size': clothingSize,
         'shoe_size': shoeSize,
-        'clothing_size_system': RegExp(r'^\d').hasMatch(clothingSize)
-            ? 'RU'
-            : 'LETTER',
-        'shoe_size_system': 'EU',
+        if (clothingSize.isNotEmpty)
+          'clothing_size_system': RegExp(r'^\d').hasMatch(clothingSize)
+              ? 'RU'
+              : 'LETTER',
+        if (shoeSize.isNotEmpty) 'shoe_size_system': 'EU',
         'styles': styles,
         'price_segment': priceSegment,
         'height': ?height,
+        'body_measurements': ?bodyMeasurements,
       },
     );
   }
@@ -1137,6 +1142,7 @@ class ApiClient {
     required String clothingSize,
     String? shoeSize,
     Map<String, dynamic>? sizes,
+    Map<String, double?>? bodyMeasurements,
     required int budgetMin,
     required int budgetMax,
     List<String> interestCategories = const [],
@@ -1151,10 +1157,12 @@ class ApiClient {
         'clothing_size': clothingSize,
         'shoe_size': ?shoeSize,
         'sizes': ?sizes,
-        'clothing_size_system':
-            sizes?['one_piece']?['system'] ??
-            (RegExp(r'^\d').hasMatch(clothingSize) ? 'RU' : 'LETTER'),
-        if (shoeSize != null)
+        'body_measurements': ?bodyMeasurements,
+        if (clothingSize.isNotEmpty)
+          'clothing_size_system':
+              sizes?['one_piece']?['system'] ??
+              (RegExp(r'^\d').hasMatch(clothingSize) ? 'RU' : 'LETTER'),
+        if (shoeSize != null && shoeSize.isNotEmpty)
           'shoe_size_system': sizes?['shoes']?['system'] ?? 'EU',
         'budget_min': budgetMin,
         'budget_max': budgetMax,

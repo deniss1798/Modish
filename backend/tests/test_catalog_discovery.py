@@ -163,6 +163,36 @@ class CatalogueDiscoveryTests(unittest.TestCase):
     self.assertNotIn('catalogue_size_labels', self.detail('b').json())
     self.assertEqual(self.count_snapshot(), before)
 
+  def test_clothing_variants_and_store_filter_preserve_exact_sku(self):
+    for source in ('serginnetti', 'shoppinglive'):
+      model = dict(source=source, brand='Example', title='Джемпер', category='джемперы',
+                   category_name='Джемперы', original_url=f'https://example.test/{source}',
+                   image_url=f'https://example.test/{source}.jpg')
+      for size in ('44', '46', '48'):
+        self.product(source + size, **model, available_sizes=[size])
+      self.product(source + '50', **model, available_sizes=['50'], is_available=0)
+      self.product(source + '52', **model, available_sizes=['52'],
+                   available_sizes_detailed=[{'raw_size':'52','availability':'unknown'}])
+      result = self.get(source=source, merchant_size='48', category='tops')
+      self.assertEqual(self.ids(result), [source+'48'])
+      for card in (result.json()['products'][0], self.detail(source+'44').json()):
+        self.assertEqual(card['catalogue_size_labels'], ['44','46','48'])
+        self.assertIsNone(card['size_system'])
+        self.assertEqual(card['size_verification'], 'not_verified')
+      self.assertEqual(self.ids(self.get(source=source, merchant_size='52')), [])
+    cursor = self.get(merchant_size='46', limit=1).json()['next_cursor']
+    self.assertTrue(cursor)
+    self.assertGreaterEqual(self.get(merchant_size='48', cursor=cursor).status_code, 400)
+    self.assertGreaterEqual(self.get(merchant_size='4%').status_code, 400)
+
+  def test_literal_size_filter_half_sizes_and_letters(self):
+    self.product('half', available_sizes=['38.5'])
+    self.product('letter', available_sizes=['XL'])
+    self.assertEqual(self.ids(self.get(merchant_size='38,5')), ['half'])
+    self.assertEqual(self.ids(self.get(merchant_size='38')), [])
+    self.assertEqual(self.ids(self.get(merchant_size='xl')), ['letter'])
+    self.assertEqual(self.ids(self.get(merchant_size='L')), [])
+
   def test_variant_lookup_is_batched_and_never_uses_a_photo_alone(self):
     for i in range(5):
       for size in ('38', '39'):
